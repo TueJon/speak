@@ -2,23 +2,40 @@
 """Transcribe a dictation recording and write only the transcript to stdout."""
 
 import argparse
+from array import array
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+import fcntl
 from getpass import getpass
 from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
+import time
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
+import wave
 
 
-MODELS = {"gemini": "gemini-3.5-transcribe", "openai": "gpt-transcribe"}
+MODELS = {"gemini": "gemini-transcribe-1", "openai": "gpt-transcribe"}
+HOSTS = {"gemini": "generativelanguage.googleapis.com", "openai": "api.openai.com"}
 KEY_NAMES = {"gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
 PROVIDERS = ("local", *MODELS)
+LANGUAGES = ("de", "en")  # hints for mixed German and English dictation
+LOCAL_MODEL = "cohere-transcribe-2.0-Q8_0.gguf"
+LOCAL_MODEL_URL = ("https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/"
+                   + LOCAL_MODEL)
+LOCAL_IDLE_SECONDS = 600  # the model server then exits and frees the GPU memory
+CLOUD_MAX_SECONDS = 600   # longer recordings stay on this machine
+SILENT_PEAK = 100         # of 32768; below this the microphone delivered nothing
+MAX_VOCABULARY = 100
+HISTORY_ENTRIES = 200
 
 
 class CloudError(Exception):
@@ -33,6 +50,100 @@ class NoRedirects(HTTPRedirectHandler):
 def config_path():
     root = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
     return Path(root) / "whisper-dictate" / "config.json"
+
+
+def auto_paste():
+    return read_config().get("auto_paste", "on") != "off"
+
+
+def set_auto_paste(enabled):
+    save_config({**read_config(), "auto_paste": "on" if enabled else "off"})
+
+
+def vocabulary_path():
+    return config_path().with_name("vocabulary.txt")
+
+
+def history_path():
+    root = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+    return Path(root) / "whisper-dictate" / "history.jsonl"
+
+
+def data_dir():
+    return Path(__file__).resolve().parent
+
+
+def runtime_dir():
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    path = Path(runtime) / "whisper-dictate" if runtime else Path(f"/tmp/whisper-dictate-{os.getuid()}")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or path.stat().st_uid != os.getuid():
+        raise OSError("Whisper Dictate runtime directory is unsafe.")
+    return path
+
+
+def read_vocabulary():
+    """One term per line; the cloud models bias towards these spellings."""
+    try:
+        lines = vocabulary_path().read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    terms = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+    return [term for term in dict.fromkeys(terms) if not set(term) & set("<>{}[]\\")][:MAX_VOCABULARY]
+
+
+def api_key(config, provider):
+    """The key from the environment, the config, or an env-style file named by NAME_FILE."""
+    name = KEY_NAMES[provider]
+    if key := os.environ.get(name) or config.get(name):
+        return key
+    if not (source := config.get(f"{name}_FILE")):
+        return None
+    try:
+        for line in Path(source).expanduser().read_text(encoding="utf-8").splitlines():
+            left, _, value = line.strip().removeprefix("export ").partition("=")
+            if left.strip() == name:
+                return value.strip().strip("'\"") or None
+    except OSError:
+        pass
+    return None
+
+
+def write_private(path, text):
+    """Replace a file atomically; NamedTemporaryFile creates it with mode 0600."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+        staging = Path(file.name)
+        try:
+            file.write(text)
+            file.close()
+            staging.replace(path)
+        finally:
+            staging.unlink(missing_ok=True)
+
+
+def save_config(config):
+    write_private(config_path(), json.dumps(config, indent=2) + "\n")
+
+
+def read_history():
+    entries = []
+    try:
+        for line in history_path().read_text(encoding="utf-8").splitlines():
+            try:
+                entries.append(json.loads(line))
+            except ValueError:
+                continue
+    except FileNotFoundError:
+        pass
+    return entries
+
+
+def add_history(text, engine, seconds):
+    entries = read_history()[-(HISTORY_ENTRIES - 1):]
+    entries.append({"time": datetime.now().isoformat(timespec="seconds"), "text": text,
+                    "engine": engine, "seconds": round(seconds, 1)})
+    write_private(history_path(), "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
 
 
 def read_config():
@@ -56,25 +167,16 @@ def configure(provider):
         if not sys.stdin.isatty():
             raise ValueError("Run cloud setup in an interactive terminal.")
         key = getpass(f"{key_name} (Enter to keep the current key): ").strip()
-        key = key or config.get(key_name) or os.environ.get(key_name)
+        typed = bool(key)
+        key = key or api_key(config, provider)
         if not key:
             raise ValueError(f"A {key_name} is required to enable {provider}.")
         if not key.isascii() or not key.isprintable() or any(c.isspace() for c in key):
             raise ValueError("The API key must contain only printable, non-space ASCII.")
-        config[key_name] = key
+        if typed or f"{key_name}_FILE" not in config:
+            config[key_name] = key
     config["backend"] = provider
-    path = config_path()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # NamedTemporaryFile creates the replacement with mode 0600.
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
-        staging = Path(file.name)
-        try:
-            json.dump(config, file, indent=2)
-            file.write("\n")
-            file.close()
-            staging.replace(path)
-        finally:
-            staging.unlink(missing_ok=True)
+    save_config(config)
     print(f"Whisper Dictate backend: {provider}")
 
 
@@ -96,15 +198,17 @@ def post_json(url, headers, body, timeout):
     return data
 
 
-def gemini_transcribe(audio, key, lang, timeout):
+def gemini_transcribe(audio, key, lang, timeout, vocabulary=()):
+    options = {"language_codes": [lang] if lang else list(LANGUAGES), "mode": "smart"}
+    if vocabulary:
+        options["custom_vocabulary"] = list(vocabulary)
     payload = {
         "model": MODELS["gemini"],
         "input": [{"type": "audio", "mime_type": "audio/wav",
                    "data": base64.b64encode(audio).decode("ascii")}],
         "store": False,
+        "generation_config": {"transcription_config": options},
     }
-    if lang:
-        payload["generation_config"] = {"transcription_config": {"language_codes": [lang]}}
     result = post_json(
         "https://generativelanguage.googleapis.com/v1beta/interactions",
         {"x-goog-api-key": key, "Content-Type": "application/json", "Api-Revision": "2026-05-20"},
@@ -121,15 +225,15 @@ def gemini_transcribe(audio, key, lang, timeout):
         raise CloudError("invalid transcription response") from None
 
 
-def openai_transcribe(audio, key, lang, timeout):
+def openai_transcribe(audio, key, lang, timeout, vocabulary=()):
     boundary = uuid4().hex
-    fields = {"model": MODELS["openai"]}
-    if lang:
-        fields["languages[]"] = lang
+    fields = [("model", MODELS["openai"])]
+    fields += [("languages[]", code) for code in ([lang] if lang else LANGUAGES)]
+    fields += [("keywords[]", term) for term in vocabulary]
     parts = [
         (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
          f'{value}\r\n').encode("utf-8")
-        for name, value in fields.items()
+        for name, value in fields
     ]
     parts.extend((
         (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="dictation.wav"\r\n'
@@ -147,33 +251,126 @@ def openai_transcribe(audio, key, lang, timeout):
     return result["text"]
 
 
-def local_transcribe(audio, lang):
-    from faster_whisper import WhisperModel
+def read_wav(audio):
+    with wave.open(str(audio), "rb") as file:
+        if (file.getframerate(), file.getnchannels(), file.getsampwidth()) != (16000, 1, 2):
+            raise ValueError("Expected a 16 kHz mono 16-bit WAV recording.")
+        # ffmpeg can leave a too large frame count in the header, so read what is there.
+        return array("h", file.readframes(min(file.getnframes(), audio.stat().st_size // 2)))
 
-    model_name = os.environ.get("WD_MODEL", "large-v3")
-    beam = int(os.environ.get("WD_BEAM", "1"))
-    device = os.environ.get("WD_DEVICE", "cuda")
-    compute = os.environ.get("WD_COMPUTE", "auto")
 
-    def run(device, compute):
-        model = WhisperModel(model_name, device=device, compute_type=compute)
-        segments, _ = model.transcribe(
-            str(audio), language=lang, beam_size=beam, vad_filter=True,
-            condition_on_previous_text=False,
-        )
-        return "".join(segment.text for segment in segments)
+def ensure_local_model():
+    path = data_dir() / "models" / LOCAL_MODEL
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_suffix(".part")
+        print(f"Downloading {LOCAL_MODEL} (2.4 GB, once)", file=sys.stderr)
+        subprocess.run(["curl", "-fL", "--retry", "5", "--retry-all-errors", "-C", "-", "-sS",
+                        "-o", str(partial), LOCAL_MODEL_URL], check=True)
+        partial.replace(path)
+    return path
 
+
+def load_local_model():
+    import numpy
+    import transcribe_cpp
+
+    path = ensure_local_model()
+    device = "cpu" if (data_dir() / "local-cpu").exists() else os.environ.get("WD_DEVICE", "auto")
     try:
-        return run(device, compute)
+        model = transcribe_cpp.Model(path, backend=device)
     except Exception as exc:
-        if device == "cpu" and compute == "int8":
+        if device == "cpu":
             raise
-        print(f"[whisper-dictate] {device} path failed: {exc!r}. Falling back to CPU.", file=sys.stderr)
-        return run("cpu", "int8")
+        print(f"[whisper-dictate] GPU load failed: {exc!r}. Using the CPU.", file=sys.stderr)
+        model = transcribe_cpp.Model(path, backend="cpu")
+    session = model.session()
+
+    def run(audio, lang):
+        samples = numpy.array(read_wav(audio), dtype=numpy.float32) / 32768
+        # The model wants a language hint on very short clips.
+        hint = lang or (LANGUAGES[0] if len(samples) < 4 * 16000 else None)
+        return session.run(samples, language=hint, transcript_style="clean").text
+
+    return run
+
+
+def serve_local():
+    """Keep the local model warm; answer one clip per connection, exit when idle."""
+    lock = open(runtime_dir() / "local.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    path = runtime_dir() / "local.sock"
+    path.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        server.listen()
+        server.settimeout(LOCAL_IDLE_SECONDS)
+        try:
+            # Clients that connect while the model loads wait in the queue.
+            try:
+                run, failure = load_local_model(), None
+            except Exception as exc:
+                run, failure = None, f"{type(exc).__name__}: {exc}"
+            while True:
+                connection, _ = server.accept()
+                with connection:
+                    try:
+                        request = json.loads(connection.makefile("r").readline())
+                        reply = {"error": failure} if failure else {
+                            "text": run(Path(request["audio"]), request.get("lang"))}
+                    except Exception as exc:
+                        reply = {"error": f"{type(exc).__name__}: {exc}"}
+                    try:
+                        connection.sendall((json.dumps(reply) + "\n").encode())
+                    except OSError:
+                        pass
+                if failure:
+                    return
+        except TimeoutError:
+            pass
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def start_local_server():
+    log = open(data_dir() / "local.log", "w")
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--serve"], stdin=subprocess.DEVNULL,
+                     stdout=log, stderr=log, start_new_session=True)
+
+
+def local_transcribe(audio, lang):
+    request = (json.dumps({"audio": str(Path(audio).resolve()), "lang": lang}) + "\n").encode()
+    path = runtime_dir() / "local.sock"
+    # The first use may have to download the model before the server answers.
+    timeout = 1800 if not (data_dir() / "models" / LOCAL_MODEL).exists() else 300
+    started = False
+    deadline = time.monotonic() + 15
+    while True:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(timeout)
+            try:
+                client.connect(str(path))
+            except (FileNotFoundError, ConnectionRefusedError):
+                if not started:
+                    start_local_server()
+                    started = True
+                elif time.monotonic() > deadline:
+                    raise ValueError(f"The local model did not start, see {data_dir() / 'local.log'}") from None
+                time.sleep(0.05)
+                continue
+            client.sendall(request)
+            line = client.makefile("r").readline()
+        reply = json.loads(line) if line else {"error": "the local model server stopped"}
+        if "error" in reply:
+            raise ValueError(f"Local transcription failed: {reply['error']}")
+        return reply["text"]
 
 
 def report_fallback(provider, error):
-    detail = f"{provider}: {error}. Falling back to local Whisper."
+    detail = f"{provider}: {error}. Using the local model."
     print(f"[whisper-dictate] {detail}", file=sys.stderr)
     if os.environ.get("WD_DESKTOP") == "1":
         try:
@@ -185,32 +382,82 @@ def report_fallback(provider, error):
             pass
 
 
-def transcribe(audio):
-    config = read_config()
+def preload():
+    """Warm up the local model if this dictation will need it: chosen, or the cloud is unreachable."""
+    provider = selected_backend(read_config())
+    if provider != "local":
+        try:
+            socket.create_connection((HOSTS[provider], 443), timeout=2).close()
+            return
+        except OSError:
+            pass
+    start_local_server()
+
+
+def selected_backend(config):
     provider = os.environ.get("WD_BACKEND", config.get("backend", "local"))
-    lang = os.environ.get("WD_LANG", "").strip() or None
     if provider not in PROVIDERS:
         raise ValueError(f"Unknown backend. Choose one of: {', '.join(PROVIDERS)}")
+    return provider
+
+
+def cloud_transcribe(provider, audio, config, lang):
+    key = api_key(config, provider)
+    if not key:
+        raise CloudError(f"{KEY_NAMES[provider]} is missing")
+    # The recorder writes 32 KB/s.
+    size = audio.stat().st_size
+    if size > CLOUD_MAX_SECONDS * 32_000:
+        raise CloudError(f"recording is longer than {CLOUD_MAX_SECONDS // 60} minutes")
+    timeout = float(os.environ.get("WD_CLOUD_TIMEOUT", min(120, max(12, size / 64_000))))
+    if not 0 < timeout <= 300:
+        raise ValueError("WD_CLOUD_TIMEOUT must be between 0 and 300 seconds.")
+    backend = gemini_transcribe if provider == "gemini" else openai_transcribe
+    return backend(audio.read_bytes(), key, lang, timeout, read_vocabulary())
+
+
+def is_silent(audio):
+    try:
+        samples = read_wav(audio)
+    except (wave.Error, EOFError, ValueError):
+        return False
+    return max(map(abs, samples), default=0) < SILENT_PEAK
+
+
+def transcribe(audio):
+    """Return the text and the engine that produced it."""
+    config = read_config()
+    provider = selected_backend(config)
+    lang = os.environ.get("WD_LANG", "").strip() or None
+    if is_silent(audio):
+        return "", "silence"
     if provider != "local":
-        key_name = KEY_NAMES[provider]
-        key = os.environ.get(key_name) or config.get(key_name)
-        limit = 14_000_000 if provider == "gemini" else 25_000_000
         try:
-            if not key:
-                raise CloudError(f"{key_name} is missing")
-            size = audio.stat().st_size
-            if size >= limit:
-                raise CloudError("recording exceeds the cloud upload limit")
-            # The recorder writes 32 KB/s. Allow extra time for longer clips.
-            default_timeout = min(120, max(15, size / 64_000))
-            timeout = float(os.environ.get("WD_CLOUD_TIMEOUT", default_timeout))
-            if not 0 < timeout <= 300:
-                raise ValueError("WD_CLOUD_TIMEOUT must be between 0 and 300 seconds.")
-            backend = gemini_transcribe if provider == "gemini" else openai_transcribe
-            return backend(audio.read_bytes(), key, lang, timeout)
+            return cloud_transcribe(provider, audio, config, lang), MODELS[provider]
         except CloudError as exc:
             report_fallback(provider, exc)
-    return local_transcribe(audio, lang)
+    return local_transcribe(audio, lang), "local"
+
+
+def compare(audio):
+    """Run one clip through every usable engine, so the choice rests on the user's own voice."""
+    config = read_config()
+    lang = os.environ.get("WD_LANG", "").strip() or None
+
+    def run(provider):
+        began = time.monotonic()
+        try:
+            text = local_transcribe(audio, lang) if provider == "local" else \
+                cloud_transcribe(provider, audio, config, lang)
+            result = {"text": text.strip()}
+        except (CloudError, ValueError, OSError) as exc:
+            result = {"error": str(exc)}
+        return {"engine": MODELS.get(provider, "local"), **result,
+                "seconds": round(time.monotonic() - began, 1)}
+
+    usable = [p for p in PROVIDERS if p == "local" or api_key(config, p)]
+    with ThreadPoolExecutor(len(usable)) as pool:
+        return list(pool.map(run, usable))
 
 
 def main():
@@ -218,15 +465,34 @@ def main():
     parser.add_argument("audio", nargs="?", type=Path)
     parser.add_argument("--configure", choices=PROVIDERS, metavar="BACKEND",
                         help="Choose gemini, openai or local and save it for the desktop shortcut.")
+    parser.add_argument("--compare", action="store_true", help="Print every engine's result as JSON.")
+    parser.add_argument("--preload", action="store_true",
+                        help="Warm up the local model if the next dictation will need it.")
+    parser.add_argument("--download-model", action="store_true", help="Fetch the local model now.")
+    parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if bool(args.audio) == bool(args.configure):
-        parser.error("provide one audio file or use --configure BACKEND")
+    actions = (args.audio, args.configure, args.preload, args.download_model, args.serve)
+    if sum(map(bool, actions)) != 1 or (args.compare and not args.audio):
+        parser.error("provide one audio file or one action")
     try:
         if args.configure:
             configure(args.configure)
+        elif args.download_model:
+            ensure_local_model()
+        elif args.serve:
+            serve_local()
+        elif args.preload:
+            preload()
+        elif args.compare:
+            print(json.dumps(compare(args.audio), ensure_ascii=False))
         else:
-            sys.stdout.write(transcribe(args.audio).strip())
-    except (ValueError, OSError) as exc:
+            began = time.monotonic()
+            text, engine = transcribe(args.audio)
+            text = text.strip()
+            if text and os.environ.get("WD_DESKTOP") == "1":
+                add_history(text, engine, time.monotonic() - began)
+            sys.stdout.write(text)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"whisper-dictate: {exc}\n")
 
 

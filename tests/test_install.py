@@ -25,8 +25,9 @@ class InstallTests(unittest.TestCase):
                 .replace('AUTO="$HOME/.config/autostart/whisper-dictate-indicator.desktop"',
                          f'AUTO="{root}/autostart/whisper-dictate-indicator.desktop"')
             )
-            (root / "transcribe.py").symlink_to(REPO / "transcribe.py")
-            for program in ("whisper-dictate", "whisper-dictate-indicator"):
+            for name in ("transcribe.py", "press_keys.py", "requirements.txt", "vocabulary.example.txt"):
+                (root / name).symlink_to(REPO / name)
+            for program in ("whisper-dictate", "whisper-dictate-indicator", "whisper-dictate-app"):
                 (bin_dir / program).symlink_to(REPO / "bin" / program)
 
             def stub(path, command):
@@ -35,12 +36,13 @@ class InstallTests(unittest.TestCase):
 
             stub(venv_bin / "python", "exit 0")
             stub(venv_bin / "pip", 'printf "%s\\n" "$*" >> "$WD_TEST_LOG"')
-            for program in ("dpkg", "setsid", "gnome-extensions"):
+            for program in ("dpkg", "setsid", "gnome-extensions", "pkill"):
                 stub(bin_dir / program, "exit 0")
 
             env = os.environ | {
                 "PATH": f'{bin_dir}:{os.environ["PATH"]}', "WD_TEST_LOG": str(root / "pip.log"),
                 "XDG_SESSION_TYPE": "x11", "XDG_CURRENT_DESKTOP": "",
+                "XDG_CONFIG_HOME": str(root / "config"), "XDG_DATA_HOME": str(root / "data"),
             }
 
             def run(*args):
@@ -48,12 +50,15 @@ class InstallTests(unittest.TestCase):
                                capture_output=True, timeout=5)
                 return (root / "pip.log").read_text()
 
-            self.assertIn("install -q faster-whisper", run("--cpu", "--no-model"))
+            self.assertIn("install -q -r", run("--cpu", "--no-model"))
             self.assertTrue((app / "local-cpu").exists())
-            before_update = (root / "pip.log").read_text()
-            self.assertEqual(run("--update"), before_update)
+            vocabulary = root / "config/whisper-dictate/vocabulary.txt"
+            vocabulary.write_text("Mein Begriff\n")
+            run("--update")
             self.assertTrue((app / "local-cpu").exists())
-            self.assertIn("install -q faster-whisper", run("--no-model").removeprefix(before_update))
+            run("--no-model")
             self.assertTrue((app / "local-cpu").exists())
-            self.assertIn("install -q -r", run("--gpu", "--no-model"))
+            run("--gpu", "--no-model")
             self.assertFalse((app / "local-cpu").exists())
+            self.assertEqual(vocabulary.read_text(), "Mein Begriff\n")
+            self.assertTrue((root / "data/applications/at.jonastuechler.WhisperDictate.desktop").exists())

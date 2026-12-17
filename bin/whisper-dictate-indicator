@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Top-bar status indicator for whisper-dictate.
+"""Top-bar icon for whisper-dictate.
 
-Shows a tray icon in the GNOME top bar while recording / transcribing
-and hides itself when idle. It just polls the one-word state file that
+Shows recording / transcribing / Workbench talk and offers the actions as a
+menu. It just polls the one-word state file that
 the `whisper-dictate` wrapper writes — no IPC, no dependency on it.
 
 Requires the AppIndicator/KStatusNotifier GNOME extension to be enabled
@@ -10,6 +10,7 @@ Requires the AppIndicator/KStatusNotifier GNOME extension to be enabled
 """
 import fcntl
 import os
+import subprocess
 import sys
 
 import gi
@@ -37,48 +38,84 @@ try:
 except OSError:
     sys.exit(0)
 
+TALK_PID = os.path.join(RUNDIR, "talk.pid")
+BIN = os.path.expanduser("~/.local/bin/whisper-dictate")
+IDLE_ICON = "audio-input-microphone-symbolic"
+
 # state -> (themed icon name, panel label)
 VIEW = {
     "recording":    ("media-record-symbolic",    " Recording"),
     "transcribing": ("content-loading-symbolic", " Transcribing…"),
+    "talk":         ("call-start-symbolic",      " Workbench"),
 }
 
-ind = AppInd.Indicator.new(
-    "whisper-dictate",
-    "audio-input-microphone-symbolic",
-    AppInd.IndicatorCategory.APPLICATION_STATUS,
-)
+ind = AppInd.Indicator.new("whisper-dictate", IDLE_ICON, AppInd.IndicatorCategory.APPLICATION_STATUS)
 menu = Gtk.Menu()
-hdr = Gtk.MenuItem(label="Whisper Dictate")
-hdr.set_sensitive(False)
-menu.append(hdr)
-quit_item = Gtk.MenuItem(label="Quit indicator")
-quit_item.connect("activate", lambda *_: Gtk.main_quit())
-menu.append(quit_item)
+sys.path.insert(0, os.path.expanduser("~/.local/share/whisper-dictate"))
+import transcribe as core  # noqa: E402  (installed by install.sh)
+
+
+def add(label, *args):
+    item = Gtk.MenuItem(label=label)
+    if args:
+        item.connect("activate", lambda *_: subprocess.Popen([BIN, *args[0]], start_new_session=True))
+    menu.append(item)
+    return item
+
+
+dictate = add("Start dictation", [])
+cancel = add("Discard recording", ["cancel"])
+talk = add("Talk to the Workbench", ["talk"])
+menu.append(Gtk.SeparatorMenuItem())
+paste = Gtk.CheckMenuItem(label="Paste automatically", active=core.auto_paste())
+paste.connect("toggled", lambda item: item.get_active() != core.auto_paste() and core.set_auto_paste(item.get_active()))
+menu.append(paste)
+add("Open Whisper Dictate", ["app"])
+add("Hide this icon").connect("activate", lambda *_: Gtk.main_quit())
 menu.show_all()
+cancel.hide()
+talk.set_visible(os.access(os.environ.get("WD_WB_VOICE", os.path.expanduser("~/workbench/bin/wb-voice")), os.X_OK))
 ind.set_menu(menu)
-ind.set_status(AppInd.IndicatorStatus.PASSIVE)  # hidden while idle
+ind.set_status(AppInd.IndicatorStatus.ACTIVE)
 
 _last = object()  # sentinel so the first poll always applies
+_config_stamp = None
+
+
+def sync_paste():
+    """Follow a change made in the window."""
+    global _config_stamp
+    try:
+        stamp = core.config_path().stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    if stamp != _config_stamp:
+        _config_stamp = stamp
+        try:
+            paste.set_active(core.auto_paste())
+        except ValueError:
+            pass  # a broken config must not stop the icon
 
 
 def poll():
     global _last
+    sync_paste()
     try:
         with open(STATE) as fh:
             state = fh.read().strip()
     except OSError:
         state = "idle"
+    if state not in VIEW and os.path.exists(TALK_PID):
+        state = "talk"
     if state != _last:
         _last = state
-        if state in VIEW:
-            icon, label = VIEW[state]
-            ind.set_icon_full(icon, state)
-            ind.set_label(label, " Transcribing… ")
-            ind.set_status(AppInd.IndicatorStatus.ACTIVE)
-        else:  # idle / unknown -> hide
-            ind.set_label("", "")
-            ind.set_status(AppInd.IndicatorStatus.PASSIVE)
+        icon, label = VIEW.get(state, (IDLE_ICON, ""))
+        ind.set_icon_full(icon, state)
+        ind.set_label(label, " Transcribing… " if label else "")
+        dictate.set_label(("Stop and paste" if paste.get_active() else "Stop and copy") if state == "recording" else "Start dictation")
+        dictate.set_sensitive(state not in ("transcribing", "talk"))
+        cancel.set_visible(state == "recording")
+        talk.set_label("End Workbench talk" if state == "talk" else "Talk to the Workbench")
     return True  # keep the GLib timeout alive
 
 

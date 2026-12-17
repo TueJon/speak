@@ -5,3 +5,4 @@ __pycache__/
 *.wav
 last-run.log
 .DS_Store
+models/

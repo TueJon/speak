@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Toggle voice dictation: 1st press = start recording, 2nd press = stop,
 # transcribe, and paste at the cursor (Wayland or X11).
+#   whisper-dictate          toggle dictation (bind this to a shortcut)
+#   whisper-dictate cancel   stop recording and throw the clip away
+#   whisper-dictate talk     start or end a spoken Workbench conversation
+#   whisper-dictate app      open the window
 set -euo pipefail
 
 WD_HOME="$HOME/.local/share/whisper-dictate"
@@ -8,21 +12,11 @@ VENV_PY="$WD_HOME/venv/bin/python"
 TR_SCRIPT="$WD_HOME/transcribe.py"
 LOG="$WD_HOME/last-run.log"
 
-if [[ -f "$WD_HOME/local-cpu" ]]; then
-    export WD_MODEL="${WD_MODEL:-small}"
-    export WD_DEVICE="${WD_DEVICE:-cpu}"
-    export WD_COMPUTE="${WD_COMPUTE:-int8}"
-fi
-
-if [[ "${1:-}" == --configure || "${1:-}" == --help ]]; then
-    exec "$VENV_PY" "$TR_SCRIPT" "$@"
-fi
-
-# ctranslate2 4.x dlopen()s cuDNN/cuBLAS at model-load time but does not
-# add the pip-installed NVIDIA wheels to the search path itself — point
-# the loader at the venv-bundled libs so the GPU path works.
-_nvlibs="$(echo "$WD_HOME"/venv/lib/python*/site-packages/nvidia/*/lib | tr ' ' ':')"
-export LD_LIBRARY_PATH="${_nvlibs}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+case "${1:-}" in
+    ""|cancel|talk) ;;
+    app) exec "$HOME/.local/bin/whisper-dictate-app" ;;
+    *) exec "$VENV_PY" "$TR_SCRIPT" "$@" ;;
+esac
 
 umask 077
 if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
@@ -62,6 +56,42 @@ recorder_running() {
     [[ ${#args[@]} -gt 1 && "${args[0]##*/}" == ffmpeg && "${args[-1]}" == "$WAV" ]]
 }
 
+# ---------- TALK: GPT-Live conversation through the Workbench's wb-voice ----------
+TALK_PID="$RUNDIR/talk.pid"
+talk_running() {
+    local pid
+    pid="$(cat "$TALK_PID" 2>/dev/null)" && [[ "$pid" =~ ^[1-9][0-9]*$ ]] &&
+        tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | grep -q -- "wb-voice"
+}
+if [[ "${1:-}" == talk ]]; then
+    exec 8>"$RUNDIR/talk.lock"
+    flock -w 2 8 || exit 0
+    if talk_running; then
+        # wb-voice closes the paid session and prints its length and cost.
+        kill -TERM "$(cat "$TALK_PID")"
+        exit 0
+    fi
+    WB_VOICE="${WD_WB_VOICE:-$HOME/workbench/bin/wb-voice}"
+    if [[ ! -x "$WB_VOICE" ]]; then notify "wb-voice not found: $WB_VOICE"; exit 1; fi
+    if [[ -f "$PIDFILE" ]]; then notify "Finish the dictation first."; exit 0; fi
+    # A desktop session has no nvm on PATH, but wb-voice needs codex and uv.
+    codex="$(command -v codex || ls -t "$HOME"/.nvm/versions/node/*/bin/codex 2>/dev/null | head -1)"
+    export PATH="$HOME/.local/bin:$PATH${codex:+:$(dirname "$codex")}"
+    (
+        "$WB_VOICE" ${WD_WB_VOICE_ARGS:-} </dev/null >"$RUNDIR/talk.log" 2>&1 8>&- &
+        child=$!
+        echo "$child" > "$TALK_PID"
+        exec 8>&-
+        wait "$child" && status=0 || status=$?
+        rm -f "$TALK_PID"
+        if (( status == 0 )); then notify "Workbench talk ended. $(grep -o 'about \$[0-9.]*' "$RUNDIR/talk.log" | tail -1)"
+        else notify "Workbench talk failed. See the Talk page in the app." 6000; fi
+    ) </dev/null >/dev/null 2>&1 &
+    disown
+    play "$SND/bell.oga"
+    exit 0
+fi
+
 # Serialize presses. CRITICAL: bash fds opened with `exec N>` are NOT
 # close-on-exec, so any backgrounded/daemonizing child (ffmpeg recorder,
 # wl-copy, paplay) would inherit fd 9 and keep the flock held long after
@@ -76,6 +106,7 @@ if ! flock -n 9; then
     fi
 fi
 
+if [[ "${1:-}" == cancel && ! -f "$PIDFILE" ]]; then exit 0; fi
 if [ -f "$PIDFILE" ]; then
     # ---------- STOP: finalize, transcribe, paste ----------
     # Clear the indicator on every exit path from here (success,
@@ -108,8 +139,9 @@ if [ -f "$PIDFILE" ]; then
         fi
     done
 
+    if [[ "${1:-}" == cancel ]]; then rm -f "$WAV"; notify "Dictation discarded."; exit 0; fi
     if [ ! -s "$WAV" ]; then
-        notify "No audio captured (recorder didn't start?) — press Ctrl+Alt+D to try again."
+        notify "No audio captured (recorder didn't start?) — try again."
         exit 0
     fi
 
@@ -119,7 +151,7 @@ if [ -f "$PIDFILE" ]; then
         exit 1
     fi
     rm -f "$WAV"   # don't leave captured audio sitting in tmpfs
-    if [ -z "$text" ]; then notify "Nothing recognized."; exit 0; fi
+    if [ -z "$text" ]; then notify "Nothing heard. Check the microphone."; exit 0; fi
 
     # Put the text on BOTH the clipboard and the primary selection so one
     # keystroke pastes everywhere: VTE terminals (gnome-terminal, ptyxis)
@@ -139,8 +171,13 @@ if [ -f "$PIDFILE" ]; then
             notify "Clipboard failed — see $LOG"
             exit 1
         fi
-        # Give daemonless ydotool 0.1.8 time to register its virtual device.
-        paste=(ydotool key --delay 300 "${WD_PASTE_KEY:-shift+insert}")
+        paste=(/usr/bin/python3 "$WD_HOME/press_keys.py" "${WD_PASTE_KEY:-shift+insert}")
+    fi
+    # Written by transcribe.py's save_config, so the format is fixed.
+    if grep -q '"auto_paste": "off"' "${XDG_CONFIG_HOME:-$HOME/.config}/whisper-dictate/config.json" 2>/dev/null; then
+        play "$SND/complete.oga"
+        notify "✓ On the clipboard: ${text:0:80}"
+        exit 0
     fi
     sleep 0.2
     if ! "${paste[@]}" 2>>"$LOG"; then
@@ -151,6 +188,7 @@ if [ -f "$PIDFILE" ]; then
     notify "✓ ${text:0:80}"
 else
     # ---------- START: begin recording ----------
+    if talk_running; then notify "End the Workbench talk first."; exit 0; fi
     state_set starting
     rm -f "$WAV"
     # NO setsid: under job control `setsid` may fork, so $! would capture
@@ -168,6 +206,8 @@ else
             printf '%s\n' "$rec_pid" > "$PIDFILE"
             state_set recording
             play "$SND/bell.oga"
+            # Load the local model while the user speaks, if this clip will need it.
+            "$VENV_PY" "$TR_SCRIPT" --preload </dev/null >/dev/null 2>&1 9>&- &
             exit 0
         fi
         [[ "$(jobs -pr)" == "$rec_pid" ]] || break

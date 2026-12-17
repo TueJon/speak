@@ -6,12 +6,14 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WD_HOME="$HOME/.local/share/whisper-dictate"
 BIN_DIR="$HOME/.local/bin"
-SHORTCUT="${SHORTCUT:-}"    # Optional override of the GNOME accelerator
-APT_PKGS=(ffmpeg libnotify-bin pulseaudio-utils python3-venv)
+SHORTCUT="${SHORTCUT:-}"            # Optional override of the dictation shortcut
+TALK_SHORTCUT="${TALK_SHORTCUT:-}"  # Optional override of the Workbench talk shortcut
+APT_PKGS=(curl ffmpeg libnotify-bin pulseaudio-utils python3-venv python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+    gir1.2-ayatanaappindicator3-0.1 libvulkan1)
 case "${XDG_SESSION_TYPE:-}" in
     x11) APT_PKGS+=(xdotool xclip) ;;
-    wayland) APT_PKGS+=(ydotool wl-clipboard) ;;
-    *) APT_PKGS+=(xdotool xclip ydotool wl-clipboard) ;;
+    wayland) APT_PKGS+=(wl-clipboard) ;;
+    *) APT_PKGS+=(xdotool xclip wl-clipboard) ;;
 esac
 
 skip_model=false
@@ -43,8 +45,38 @@ install_script() {
 
 install_scripts() {
     install_script "$REPO_DIR/transcribe.py" "$WD_HOME/transcribe.py"
+    install_script "$REPO_DIR/press_keys.py" "$WD_HOME/press_keys.py"
     install_script "$REPO_DIR/bin/whisper-dictate" "$BIN_DIR/whisper-dictate"
     install_script "$REPO_DIR/bin/whisper-dictate-indicator" "$BIN_DIR/whisper-dictate-indicator"
+    install_script "$REPO_DIR/bin/whisper-dictate-app" "$BIN_DIR/whisper-dictate-app"
+    local apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    mkdir -p "$apps"
+    cat > "$apps/at.jonastuechler.WhisperDictate.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Whisper Dictate
+Comment=Dictate into any app and talk to the Workbench
+Exec=$BIN_DIR/whisper-dictate-app
+Icon=audio-input-microphone
+Categories=Utility;
+Keywords=dictation;speech;voice;Diktat;Sprache;
+EOF
+    local words="${XDG_CONFIG_HOME:-$HOME/.config}/whisper-dictate/vocabulary.txt"
+    if [[ ! -e "$words" ]]; then
+        mkdir -p -m 700 "$(dirname "$words")"
+        install -m 0600 "$REPO_DIR/vocabulary.example.txt" "$words"
+    fi
+}
+
+# So an update takes effect now.
+restart_indicator() {
+    pkill -u "$(id -u)" -f "^python3 $BIN_DIR/whisper-dictate-indicator" || true
+    sleep 0.3   # let it release its single-instance lock
+    setsid -f "$BIN_DIR/whisper-dictate-indicator" >/dev/null 2>&1 || true
+}
+
+install_engine() {
+    "$WD_HOME/venv/bin/pip" install -q -r "$REPO_DIR/requirements.txt"
 }
 
 if "$update_only"; then
@@ -52,8 +84,10 @@ if "$update_only"; then
         warn "No existing install found. Run ./install.sh --no-model first."
         exit 1
     fi
+    install_engine
     install_scripts
-    say "Scripts updated. Run whisper-dictate --configure gemini to enable cloud dictation."
+    restart_indicator
+    say "Updated; the local model downloads on its first use. Run whisper-dictate --configure gemini to enable cloud dictation."
     exit
 fi
 
@@ -72,31 +106,14 @@ else
     say "System packages already present."
 fi
 
-# /dev/uinput access is required for ydotool to synthesize the paste.
-if [[ "${XDG_SESSION_TYPE:-}" != x11 ]] && ! [ -w /dev/uinput ]; then
-    warn "/dev/uinput is not writable by you. Add yourself to the 'input'"
-    warn "group or add a udev rule, then re-login:"
-    warn "  echo 'KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\"' | sudo tee /etc/udev/rules.d/99-uinput.rules"
-    warn "  sudo usermod -aG input \"$USER\"   # then log out and back in"
-fi
-
-# 2) Python venv + faster-whisper ---------------------------------------
+# 2) Python venv + local engine -----------------------------------------
 say "Creating venv at $WD_HOME/venv"
 mkdir -p "$WD_HOME" "$BIN_DIR"
 [ -d "$WD_HOME/venv" ] || python3 -m venv "$WD_HOME/venv"
 "$WD_HOME/venv/bin/pip" install -q -U pip wheel
-if "$cpu_only"; then
-    say "Installing faster-whisper for CPU"
-    "$WD_HOME/venv/bin/pip" install -q faster-whisper
-    touch "$WD_HOME/local-cpu"
-    export WD_MODEL="${WD_MODEL:-small}"
-    export WD_DEVICE="${WD_DEVICE:-cpu}"
-    export WD_COMPUTE="${WD_COMPUTE:-int8}"
-else
-    say "Installing Python deps (faster-whisper + CUDA libs)"
-    "$WD_HOME/venv/bin/pip" install -q -r "$REPO_DIR/requirements.txt"
-    rm -f "$WD_HOME/local-cpu"
-fi
+say "Installing the local engine (transcribe.cpp, Vulkan or CPU)"
+install_engine
+if "$cpu_only"; then touch "$WD_HOME/local-cpu"; else rm -f "$WD_HOME/local-cpu"; fi
 
 # 3) Install the scripts -------------------------------------------------
 say "Installing scripts"
@@ -104,29 +121,17 @@ install_scripts
 
 # 4) Pre-download the model (skip with --no-model) ----------------------
 if ! "$skip_model"; then
-    say "Pre-downloading the Whisper model (${WD_MODEL:-large-v3}; once)"
-    LD_LIBRARY_PATH="$(echo "$WD_HOME"/venv/lib/python*/site-packages/nvidia/*/lib | tr ' ' ':')${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-        "$WD_HOME/venv/bin/python" - <<'PY'
-import os
-from faster_whisper import WhisperModel
-m = os.environ.get("WD_MODEL", "large-v3")
-d = os.environ.get("WD_DEVICE", "cuda")
-try:
-    WhisperModel(m, device=d, compute_type=os.environ.get("WD_COMPUTE", "auto"))
-    print(f"  model '{m}' ready on {d}")
-except Exception as e:
-    print(f"  GPU load failed ({e!r}); fetching for CPU instead")
-    WhisperModel(m, device="cpu", compute_type="int8")
-PY
+    say "Downloading the local model (Cohere Transcribe 2, 2.4 GB; once)"
+    "$WD_HOME/venv/bin/python" "$WD_HOME/transcribe.py" --download-model
 fi
 
 # 5) GNOME keyboard shortcut (idempotent) -------------------------------
 if command -v gsettings >/dev/null && [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
     say "Registering GNOME shortcut"
-    CMD="$BIN_DIR/whisper-dictate"
-    python3 - "$CMD" "$SHORTCUT" <<'PY'
+    register_shortcut() {
+        python3 - "$@" <<'PY'
 import ast, subprocess, sys
-cmd, accel = sys.argv[1], sys.argv[2]
+name, cmd, accel, default = sys.argv[1:]
 B = "org.gnome.settings-daemon.plugins.media-keys"
 base = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings"
 
@@ -159,12 +164,18 @@ if slot is None:
     lst.append(slot)
     subprocess.check_call(["gsettings", "set", B, "custom-keybindings", str(lst)])
 
-accel = accel or "<Control><Alt>d"
-setk(slot, "name", "Whisper Dictate")
+accel = accel or default
+setk(slot, "name", name)
 setk(slot, "command", cmd)
 setk(slot, "binding", accel)
 print(f"  bound {accel} -> {cmd}  ({slot})")
 PY
+    }
+    # Not Ctrl+Alt+D: GNOME already uses that for "show desktop".
+    register_shortcut "Whisper Dictate" "$BIN_DIR/whisper-dictate" "$SHORTCUT" "<Control><Alt>space"
+    if [[ -x "${WD_WB_VOICE:-$HOME/workbench/bin/wb-voice}" ]]; then
+        register_shortcut "Talk to the Workbench" "$BIN_DIR/whisper-dictate talk" "$TALK_SHORTCUT" "<Control><Alt>w"
+    fi
 else
     warn "Not a GNOME session — bind $BIN_DIR/whisper-dictate to a key yourself."
 fi
@@ -195,7 +206,6 @@ X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
 
-# Start it now (single-instance guarded, so this is safe to repeat).
-setsid -f "$BIN_DIR/whisper-dictate-indicator" >/dev/null 2>&1 || true
+restart_indicator
 
 say "Done. Make sure $BIN_DIR is on your PATH, then press the shortcut to dictate."
