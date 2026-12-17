@@ -3,10 +3,11 @@
 Press a shortcut, speak, press it again: the text lands at your cursor, in any
 app, terminals included. For **GNOME on Wayland or X11**.
 
-- **Accurate German, English and mixed tech talk** with OpenAI GPT-Transcribe or
-  Gemini Transcribe, biased towards your own vocabulary list.
+- **Accurate German, English and mixed tech talk** with OpenAI GPT-Transcribe,
+  biased towards your own vocabulary list. Gemini, ElevenLabs, Soniox and Deepgram
+  step in if it fails.
 - **Works offline**: Cohere Transcribe 2 runs on this PC (GPU through Vulkan, or
-  CPU). It takes over when the cloud fails, or does everything if you choose it.
+  CPU). It takes over when every cloud engine fails, or does everything if you choose it.
 - **A window** with history, engine choice, vocabulary, and a page that compares
   the engines on your own voice. A **top-bar icon** shows what is running.
 - **Workbench talk**: a spoken conversation through the TWB Workbench's
@@ -42,16 +43,21 @@ text then only goes to the clipboard.
 ## Cloud engines
 
 ```bash
-whisper-dictate --configure openai   # or gemini, or local
+whisper-dictate --configure openai   # or gemini, elevenlabs, soniox, deepgram, local
 ```
 
 This asks for the API key and stores it in `~/.config/whisper-dictate/config.json`
-(mode 0600). To keep a key in an existing env file, set `OPENAI_API_KEY_FILE` or
-`GEMINI_API_KEY_FILE` in that config instead. Without a choice everything stays
-local.
+(mode 0600). To keep a key in an existing env file, set `<NAME>_FILE` in that config
+instead, for `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ELEVEN_API_KEY`, `SONIOX_API_KEY` or
+`DEEPGRAM_API_KEY`. Without a choice everything stays local.
 
-With a cloud engine, each clip and the vocabulary go to that provider. Clips over
-10 minutes and silent clips are never sent. OpenAI costs $0.0045 per minute
+The chosen engine comes first. If it fails, the others with a key follow in the order
+OpenAI, Gemini, ElevenLabs, Soniox, Deepgram, then the local model. A dropped
+connection is retried once; two unreachable providers in a row count as offline.
+`last-run.log` says why an engine was skipped, the history shows which one was used.
+
+Each clip and the vocabulary go to the chosen provider, and to the next one only after
+a failure. Clips over 10 minutes and silent clips are never sent. OpenAI costs $0.0045 per minute
 ([pricing](https://developers.openai.com/api/docs/pricing#transcription-models)),
 Gemini about $0.0032 ([pricing](https://aistudio.google.com/docs/pricing)).
 
@@ -61,9 +67,9 @@ after transcription.
 
 | Environment variable | Default | Meaning |
 |---|---|---|
-| `WD_BACKEND` | saved choice, else `local` | `openai`, `gemini` or `local` |
+| `WD_BACKEND` | saved choice, else `local` | The first engine, or `local` for no cloud at all |
 | `WD_LANG` | German and English | Force one language, e.g. `de` |
-| `WD_CLOUD_TIMEOUT` | 12–120 s by clip size | Then the local model takes over |
+| `WD_CLOUD_TIMEOUT` | 12–120 s by clip size | Per engine; then the next one takes over |
 | `WD_PASTE_KEY` | `shift+insert` | Paste keystroke |
 | `WD_WB_VOICE` | `~/workbench/bin/wb-voice` | Workbench talk command |
 

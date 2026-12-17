@@ -18,14 +18,19 @@ import sys
 from tempfile import NamedTemporaryFile
 import time
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 import wave
 
 
-MODELS = {"gemini": "gemini-transcribe-1", "openai": "gpt-transcribe"}
-HOSTS = {"gemini": "generativelanguage.googleapis.com", "openai": "api.openai.com"}
-KEY_NAMES = {"gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
+# In the order they are tried after the chosen one.
+MODELS = {"openai": "gpt-transcribe", "gemini": "gemini-transcribe-1", "elevenlabs": "scribe_v3",
+          "soniox": "stt-async-v6", "deepgram": "nova-3"}
+HOSTS = {"openai": "api.openai.com", "gemini": "generativelanguage.googleapis.com",
+         "elevenlabs": "api.elevenlabs.io", "soniox": "api.soniox.com", "deepgram": "api.deepgram.com"}
+KEY_NAMES = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY", "elevenlabs": "ELEVEN_API_KEY",
+             "soniox": "SONIOX_API_KEY", "deepgram": "DEEPGRAM_API_KEY"}
 PROVIDERS = ("local", *MODELS)
 LANGUAGES = ("de", "en")  # hints for mixed German and English dictation
 LOCAL_MODEL = "cohere-transcribe-2.0-Q8_0.gguf"
@@ -33,12 +38,20 @@ LOCAL_MODEL_URL = ("https://huggingface.co/handy-computer/cohere-transcribe-2.0-
                    + LOCAL_MODEL)
 LOCAL_IDLE_SECONDS = 600  # the model server then exits and frees the GPU memory
 CLOUD_MAX_SECONDS = 600   # longer recordings stay on this machine
+CLOUD_MAX_BYTES = CLOUD_MAX_SECONDS * 32_000  # the recorder writes 32 KB/s
+TOO_LONG = f"recording is longer than {CLOUD_MAX_SECONDS // 60} minutes"
+CONNECT_SECONDS = 3
+OFFLINE_AFTER = 2         # unreachable providers in a row; then this PC is offline
 SILENT_PEAK = 100         # of 32768; below this the microphone delivered nothing
 MAX_VOCABULARY = 100
 HISTORY_ENTRIES = 200
 
 
 class CloudError(Exception):
+    pass
+
+
+class Unreachable(CloudError):
     pass
 
 
@@ -204,17 +217,60 @@ def configure(provider):
     print(f"Whisper Dictate backend: {provider}")
 
 
-def post_json(url, headers, body, timeout):
-    request = Request(url, data=body, headers={"User-Agent": "Whisper-Dictate/1", **headers}, method="POST")
+def reason(exc):
+    """What the system said, e.g. 'No route to host'."""
+    exc = getattr(exc, "reason", exc)
+    return getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+
+
+def connect(provider):
+    """Find out fast whether the provider can be reached; one retry rides out a momentary dropout."""
+    for last_try in (False, True):
+        try:
+            socket.create_connection((HOSTS[provider], 443), timeout=CONNECT_SECONDS).close()
+            return
+        except OSError as exc:
+            if last_try or isinstance(exc, TimeoutError):
+                raise Unreachable(f"no connection ({reason(exc)})") from None
+        time.sleep(0.5)
+
+
+def multipart(fields, audio):
+    """The Content-Type header and body of a form with the recording in its `file` field."""
+    boundary = uuid4().hex
+    parts = [
+        (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+         f'{value}\r\n').encode("utf-8")
+        for name, value in fields
+    ]
+    parts.extend((
+        (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="dictation.wav"\r\n'
+         'Content-Type: audio/wav\r\n\r\n').encode("ascii"),
+        audio,
+        f"\r\n--{boundary}--\r\n".encode("ascii"),
+    ))
+    return {"Content-Type": f"multipart/form-data; boundary={boundary}"}, b"".join(parts)
+
+
+def text_of(result):
+    if not isinstance(result.get("text"), str):
+        raise CloudError("invalid transcription response")
+    return result["text"]
+
+
+def post_json(url, headers, body, timeout, method="POST"):
+    request = Request(url, data=body, headers={"User-Agent": "Whisper-Dictate/1", **headers}, method=method)
     try:
         with build_opener(NoRedirects).open(request, timeout=timeout) as response:
-            data = json.load(response)
+            data = {} if response.status == 204 else json.load(response)
     except HTTPError as exc:
         exc.close()
         # Provider error bodies can contain excerpts of the audio or request.
         raise CloudError(f"HTTP {exc.code}") from None
-    except (HTTPException, OSError):
-        raise CloudError("network or timeout error") from None
+    except HTTPException as exc:
+        raise CloudError(f"network error ({type(exc).__name__})") from None
+    except OSError as exc:
+        raise CloudError(f"network error ({reason(exc)})") from None
     except (UnicodeError, ValueError):
         raise CloudError("invalid JSON response") from None
     if not isinstance(data, dict):
@@ -250,29 +306,74 @@ def gemini_transcribe(audio, key, lang, timeout, vocabulary=()):
 
 
 def openai_transcribe(audio, key, lang, timeout, vocabulary=()):
-    boundary = uuid4().hex
     fields = [("model", MODELS["openai"])]
     fields += [("languages[]", code) for code in ([lang] if lang else LANGUAGES)]
     fields += [("keywords[]", term) for term in vocabulary]
-    parts = [
-        (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
-         f'{value}\r\n').encode("utf-8")
-        for name, value in fields
-    ]
-    parts.extend((
-        (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="dictation.wav"\r\n'
-         'Content-Type: audio/wav\r\n\r\n').encode("ascii"),
-        audio,
-        f"\r\n--{boundary}--\r\n".encode("ascii"),
-    ))
-    result = post_json(
-        "https://api.openai.com/v1/audio/transcriptions",
-        {"Authorization": f"Bearer {key}", "Content-Type": f"multipart/form-data; boundary={boundary}"},
-        b"".join(parts), timeout,
-    )
-    if not isinstance(result.get("text"), str):
-        raise CloudError("invalid transcription response")
-    return result["text"]
+    form, body = multipart(fields, audio)
+    return text_of(post_json("https://api.openai.com/v1/audio/transcriptions",
+                             {"Authorization": f"Bearer {key}", **form}, body, timeout))
+
+
+def elevenlabs_transcribe(audio, key, lang, timeout, vocabulary=()):
+    first, *others = [lang] if lang else LANGUAGES
+    fields = [("model_id", MODELS["elevenlabs"]), ("language_code", first),
+              ("tag_audio_events", "false"), ("no_verbatim", "true")]
+    fields += [("secondary_language_codes", code) for code in others]
+    # Longer terms make the API reject the whole request.
+    fields += [("keyterms", term) for term in vocabulary if len(term) <= 50 and len(term.split()) <= 5]
+    form, body = multipart(fields, audio)
+    return text_of(post_json("https://api.elevenlabs.io/v1/speech-to-text",
+                             {"xi-api-key": key, **form}, body, timeout))
+
+
+def soniox_transcribe(audio, key, lang, timeout, vocabulary=()):
+    """Upload, start, poll, fetch; Soniox keeps both objects until they are deleted."""
+    deadline = time.monotonic() + timeout
+    auth = {"Authorization": f"Bearer {key}"}
+
+    def call(method, path, body=None, headers=()):
+        left = max(1, deadline - time.monotonic())
+        return post_json(f"https://api.soniox.com/v1/{path}", {**auth, **dict(headers)}, body, left, method)
+
+    created = []
+    try:
+        form, body = multipart([], audio)
+        file_id = call("POST", "files", body, form)["id"]
+        created.append(f"files/{file_id}")
+        job = {"model": MODELS["soniox"], "file_id": file_id,
+               "language_hints": [lang] if lang else list(LANGUAGES)}
+        if vocabulary:
+            job["context"] = {"terms": list(vocabulary)}
+        path = "transcriptions/" + call("POST", "transcriptions", json.dumps(job).encode("utf-8"),
+                                        {"Content-Type": "application/json"})["id"]
+        created.insert(0, path)
+        while (status := call("GET", path)["status"]) != "completed":
+            if status == "error":
+                raise CloudError("transcription failed")
+            if time.monotonic() > deadline:
+                raise CloudError("timed out")
+            time.sleep(0.3)
+        return text_of(call("GET", f"{path}/transcript"))
+    except KeyError:
+        raise CloudError("invalid transcription response") from None
+    finally:
+        for path in created:
+            try:
+                call("DELETE", path)
+            except CloudError as exc:
+                print(f"[whisper-dictate] soniox: could not delete {path}: {exc}", file=sys.stderr)
+
+
+def deepgram_transcribe(audio, key, lang, timeout, vocabulary=()):
+    # mip_opt_out: do not keep the audio for model training.
+    query = [("model", MODELS["deepgram"]), ("language", lang or "multi"), ("smart_format", "true"),
+             ("mip_opt_out", "true"), *(("keyterm", term) for term in vocabulary)]
+    result = post_json(f"https://api.deepgram.com/v1/listen?{urlencode(query)}",
+                       {"Authorization": f"Token {key}", "Content-Type": "audio/wav"}, audio, timeout)
+    try:
+        return result["results"]["channels"][0]["alternatives"][0]["transcript"]
+    except (KeyError, IndexError, TypeError):
+        raise CloudError("invalid transcription response") from None
 
 
 def read_wav(audio):
@@ -393,8 +494,8 @@ def local_transcribe(audio, lang):
         return reply["text"]
 
 
-def report_fallback(provider, error):
-    detail = f"{provider}: {error}. Using the local model."
+def report_fallback(problems):
+    detail = f"{'; '.join(problems)}. Using the local model."
     print(f"[whisper-dictate] {detail}", file=sys.stderr)
     if os.environ.get("WD_DESKTOP") == "1":
         try:
@@ -406,14 +507,21 @@ def report_fallback(provider, error):
             pass
 
 
+def cloud_order(config):
+    """The chosen engine, then every other one with a key. Empty if everything stays on this PC."""
+    first = selected_backend(config)
+    if first == "local":
+        return []
+    return [first, *(p for p in MODELS if p != first and api_key(config, p))]
+
+
 def preload():
     """Warm up the local model if this dictation will need it: chosen, or the cloud is unreachable."""
-    provider = selected_backend(read_config())
-    if provider != "local":
+    for provider in cloud_order(read_config())[:OFFLINE_AFTER]:
         try:
-            socket.create_connection((HOSTS[provider], 443), timeout=2).close()
+            connect(provider)
             return
-        except OSError:
+        except Unreachable:
             pass
     start_local_server()
 
@@ -429,14 +537,15 @@ def cloud_transcribe(provider, audio, config, lang):
     key = api_key(config, provider)
     if not key:
         raise CloudError(f"{KEY_NAMES[provider]} is missing")
-    # The recorder writes 32 KB/s.
     size = audio.stat().st_size
-    if size > CLOUD_MAX_SECONDS * 32_000:
-        raise CloudError(f"recording is longer than {CLOUD_MAX_SECONDS // 60} minutes")
+    if size > CLOUD_MAX_BYTES:
+        raise CloudError(TOO_LONG)
     timeout = float(os.environ.get("WD_CLOUD_TIMEOUT", min(120, max(12, size / 64_000))))
     if not 0 < timeout <= 300:
         raise ValueError("WD_CLOUD_TIMEOUT must be between 0 and 300 seconds.")
-    backend = gemini_transcribe if provider == "gemini" else openai_transcribe
+    connect(provider)
+    backend = {"openai": openai_transcribe, "gemini": gemini_transcribe, "elevenlabs": elevenlabs_transcribe,
+               "soniox": soniox_transcribe, "deepgram": deepgram_transcribe}[provider]
     return backend(audio.read_bytes(), key, lang, timeout, read_vocabulary())
 
 
@@ -451,15 +560,27 @@ def is_silent(audio):
 def transcribe(audio):
     """Return the text and the engine that produced it."""
     config = read_config()
-    provider = selected_backend(config)
+    order = cloud_order(config)
     lang = os.environ.get("WD_LANG", "").strip() or None
     if is_silent(audio):
         return "", "silence"
-    if provider != "local":
+    problems, unreachable = [], 0
+    if order and audio.stat().st_size > CLOUD_MAX_BYTES:
+        order, problems = [], [TOO_LONG]
+    for provider in order:
         try:
-            return cloud_transcribe(provider, audio, config, lang), MODELS[provider]
+            text = cloud_transcribe(provider, audio, config, lang)
         except CloudError as exc:
-            report_fallback(provider, exc)
+            problems.append(f"{provider}: {exc}")
+            unreachable = unreachable + 1 if isinstance(exc, Unreachable) else 0
+            if unreachable == OFFLINE_AFTER:
+                break
+        else:
+            if problems:
+                print(f"[whisper-dictate] {'; '.join(problems)}. Used {provider}.", file=sys.stderr)
+            return text, MODELS[provider]
+    if problems:
+        report_fallback(problems)
     return local_transcribe(audio, lang), "local"
 
 
@@ -488,7 +609,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", nargs="?", type=Path)
     parser.add_argument("--configure", choices=PROVIDERS, metavar="BACKEND",
-                        help="Choose gemini, openai or local and save it for the desktop shortcut.")
+                        help="Choose the first engine (%(choices)s) and save it for the desktop shortcut.")
     parser.add_argument("--compare", action="store_true", help="Print every engine's result as JSON.")
     parser.add_argument("--preload", action="store_true",
                         help="Warm up the local model if the next dictation will need it.")

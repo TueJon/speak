@@ -66,12 +66,84 @@ class CloudTranscriptionTests(unittest.TestCase):
         ):
             audio = Path(directory) / "recording.wav"
             write_wav(audio)
-            with patch.object(transcribe, "gemini_transcribe", side_effect=transcribe.CloudError("HTTP 429")), \
+            with patch.object(transcribe, "connect"), \
+                 patch.object(transcribe, "gemini_transcribe", side_effect=transcribe.CloudError("HTTP 429")), \
                  patch.object(transcribe, "local_transcribe", return_value="lokal") as local, \
                  patch("sys.stderr", new_callable=io.StringIO) as log:
                 self.assertEqual(transcribe.transcribe(audio), ("lokal", "local"))
             local.assert_called_once_with(audio, None)
             self.assertIn("HTTP 429", log.getvalue())
+
+    def run_chain(self, results, backend="openai"):
+        """Transcribe with keys for every provider; `results` maps a provider to its text or error."""
+        called = []
+
+        def cloud(provider, *_):
+            called.append(provider)
+            if isinstance(results[provider], Exception):
+                raise results[provider]
+            return results[provider]
+
+        with TemporaryDirectory() as directory, patch.dict(
+            "os.environ", {"XDG_CONFIG_HOME": directory, "WD_BACKEND": backend,
+                           **{name: "key" for name in transcribe.KEY_NAMES.values()}}, clear=True,
+        ), patch.object(transcribe, "cloud_transcribe", side_effect=cloud), \
+                patch.object(transcribe, "local_transcribe", return_value="lokal"), \
+                patch("sys.stderr", new_callable=io.StringIO) as log:
+            audio = Path(directory) / "recording.wav"
+            write_wav(audio)
+            return transcribe.transcribe(audio), called, log.getvalue()
+
+    def test_next_cloud_engine_takes_over_before_the_local_model(self):
+        failed = transcribe.CloudError("HTTP 500")
+        result, called, log = self.run_chain({"openai": failed, "gemini": failed, "elevenlabs": "Servus."})
+        self.assertEqual(result, ("Servus.", "scribe_v3"))
+        self.assertEqual(called, ["openai", "gemini", "elevenlabs"])
+        self.assertIn("openai: HTTP 500; gemini: HTTP 500. Used elevenlabs.", log)
+        result, called, _ = self.run_chain(dict.fromkeys(transcribe.MODELS, failed), backend="soniox")
+        self.assertEqual(result, ("lokal", "local"))
+        self.assertEqual(called, ["soniox", "openai", "gemini", "elevenlabs", "deepgram"])
+
+    def test_offline_goes_local_after_two_providers(self):
+        offline = transcribe.Unreachable("no connection (No route to host)")
+        result, called, log = self.run_chain(dict.fromkeys(transcribe.MODELS, offline))
+        self.assertEqual(result, ("lokal", "local"))
+        self.assertEqual(called, ["openai", "gemini"])
+        self.assertIn("No route to host", log)
+
+    def test_local_choice_never_uses_the_cloud(self):
+        result, called, _ = self.run_chain({}, backend="local")
+        self.assertEqual((result, called), (("lokal", "local"), []))
+
+    def test_a_momentary_dropout_is_retried_once(self):
+        dropout = OSError(113, "No route to host")
+        with patch.object(transcribe.time, "sleep"), \
+                patch.object(transcribe.socket, "create_connection") as create:
+            create.side_effect = [dropout, create.return_value]
+            transcribe.connect("openai")
+            create.side_effect = [dropout, dropout]
+            with self.assertRaisesRegex(transcribe.Unreachable, "No route to host"):
+                transcribe.connect("openai")
+
+    def test_soniox_deletes_the_recording_even_after_a_failure(self):
+        calls = []
+
+        def post(url, headers, body, timeout, method="POST"):
+            path = url.removeprefix("https://api.soniox.com/v1/")
+            calls.append((method, path))
+            return {"files": {"id": "f"}, "transcriptions": {"id": "t"}}.get(path, {"status": "error"})
+
+        with patch.object(transcribe, "post_json", side_effect=post):
+            with self.assertRaises(transcribe.CloudError):
+                transcribe.soniox_transcribe(b"audio", "key", None, 15, ["Keycloak"])
+        self.assertEqual(calls[-2:], [("DELETE", "transcriptions/t"), ("DELETE", "files/f")])
+
+    def test_elevenlabs_skips_terms_it_would_reject(self):
+        with patch.object(transcribe, "post_json", return_value={"text": "Servus."}) as post:
+            transcribe.elevenlabs_transcribe(b"audio", "key", None, 15, ["Keycloak", "x" * 51, "a b c d e f"])
+        body = post.call_args.args[2]
+        self.assertEqual(body.count(b'name="keyterms"'), 1)
+        self.assertIn(b'name="secondary_language_codes"\r\n\r\nen', body)
 
     def test_default_stays_local_even_with_a_cloud_key(self):
         with TemporaryDirectory() as directory, patch.dict(

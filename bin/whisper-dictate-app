@@ -29,9 +29,13 @@ WB_VOICE = Path(os.environ.get("WD_WB_VOICE", Path.home() / "workbench/bin/wb-vo
 BACKENDS = [
     ("openai", "OpenAI GPT-Transcribe", "Cloud. Best with mixed German and tech terms."),
     ("gemini", "Google Gemini Transcribe", "Cloud."),
+    ("elevenlabs", "ElevenLabs Scribe v3", "Cloud."),
+    ("soniox", "Soniox v6", "Cloud."),
+    ("deepgram", "Deepgram Nova-3", "Cloud."),
     ("local", "Cohere Transcribe 2 on this PC", "Private, works offline."),
 ]
-ENGINE_NAMES = {"gpt-transcribe": "OpenAI", "gemini-transcribe-1": "Gemini", "local": "On this PC"}
+ENGINE_NAMES = {"gpt-transcribe": "OpenAI", "gemini-transcribe-1": "Gemini", "scribe_v3": "ElevenLabs",
+                "stt-async-v6": "Soniox", "nova-3": "Deepgram", "local": "On this PC"}
 
 
 def read(path):
@@ -195,8 +199,8 @@ class Window(Adw.ApplicationWindow):
     def settings_page(self):
         config = core.read_config()
         engines = Adw.PreferencesGroup(
-            title="Engine", description="If the cloud fails or a clip is longer than 10 minutes, "
-                                        "this PC transcribes it.")
+            title="Engine", description="If your choice fails, the other cloud engines with a key follow in this "
+                                        "order, then this PC. Clips over 10 minutes stay on this PC.")
         first = None
         current = config.get("backend", "local")
         for backend, title, subtitle in BACKENDS:
