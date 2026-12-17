@@ -216,7 +216,13 @@ class Window(Adw.ApplicationWindow):
         self.words.add_css_class("card")
         self.words.get_buffer().set_text(read(core.vocabulary_path()))
         words.add(self.words)
-        return self.column(engines, words, self.button("Save vocabulary", self.save_words, "pill"))
+        output = Adw.PreferencesGroup(title="Output")
+        self.paste = Adw.SwitchRow(title="Paste automatically", active=core.auto_paste(),
+                                   subtitle="Off: the text only goes to the clipboard.")
+        self.paste.connect("notify::active", lambda row, _: row.get_active() != core.auto_paste()
+                           and core.set_auto_paste(row.get_active()))
+        output.add(self.paste)
+        return self.column(engines, output, words, self.button("Save vocabulary", self.save_words, "pill"))
 
     def set_backend(self, check, backend):
         if check.get_active():
@@ -234,15 +240,19 @@ class Window(Adw.ApplicationWindow):
     def refresh(self):
         state = read(RUN / "state").strip() or "idle"
         talking = (RUN / "talk.pid").exists()
-        if (state, talking) != self.state:
-            self.state = (state, talking)
+        paste = core.auto_paste()
+        self.paste.set_active(paste)
+        if (state, talking, paste) != self.state:
+            self.state = (state, talking, paste)
             recording = state == "recording"
             self.record.set_label({"recording": "Stop and copy", "transcribing": "Transcribing…"}.get(
                 state, "Start dictation"))
             self.record.set_sensitive(state != "transcribing" and not talking)
             self.discard.set_visible(recording)
             self.status.set_label("Listening…" if recording else
-                                  "Use the shortcut in any app: the text lands at your cursor.")
+                                  "Use the shortcut in any app: the text lands at your cursor."
+                                  if self.paste.get_active() else
+                                  "Use the shortcut in any app: the text goes to your clipboard.")
             if hasattr(self, "talk"):
                 self.talk.set_label("End talk" if talking else "Start talking")
         try:

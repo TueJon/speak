@@ -52,6 +52,14 @@ def config_path():
     return Path(root) / "whisper-dictate" / "config.json"
 
 
+def auto_paste():
+    return read_config().get("auto_paste", "on") != "off"
+
+
+def set_auto_paste(enabled):
+    save_config({**read_config(), "auto_paste": "on" if enabled else "off"})
+
+
 def vocabulary_path():
     return config_path().with_name("vocabulary.txt")
 

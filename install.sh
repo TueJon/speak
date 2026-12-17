@@ -67,6 +67,13 @@ EOF
     fi
 }
 
+# So an update takes effect now.
+restart_indicator() {
+    pkill -u "$(id -u)" -f "^python3 $BIN_DIR/whisper-dictate-indicator" || true
+    sleep 0.3   # let it release its single-instance lock
+    setsid -f "$BIN_DIR/whisper-dictate-indicator" >/dev/null 2>&1 || true
+}
+
 install_engine() {
     "$WD_HOME/venv/bin/pip" install -q -r "$REPO_DIR/requirements.txt"
 }
@@ -78,6 +85,7 @@ if "$update_only"; then
     fi
     install_engine
     install_scripts
+    restart_indicator
     say "Updated; the local model downloads on its first use. Run whisper-dictate --configure gemini to enable cloud dictation."
     exit
 fi
@@ -205,8 +213,6 @@ X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
 
-# Restart it, so an update takes effect now.
-pkill -u "$(id -u)" -f "^python3 $BIN_DIR/whisper-dictate-indicator" || true
-setsid -f "$BIN_DIR/whisper-dictate-indicator" >/dev/null 2>&1 || true
+restart_indicator
 
 say "Done. Make sure $BIN_DIR is on your PATH, then press the shortcut to dictate."

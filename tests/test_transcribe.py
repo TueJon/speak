@@ -130,3 +130,15 @@ class CloudTranscriptionTests(unittest.TestCase):
                 transcribe.add_history(f"Text {number}", "local", 0.5)
             self.assertEqual([e["text"] for e in transcribe.read_history()], ["Text 2", "Text 3", "Text 4"])
             self.assertEqual(transcribe.history_path().stat().st_mode & 0o777, 0o600)
+
+    def test_auto_paste_is_on_until_switched_off_and_keeps_other_settings(self):
+        with TemporaryDirectory() as directory, patch.dict(
+            "os.environ", {"XDG_CONFIG_HOME": directory}, clear=True,
+        ):
+            self.assertTrue(transcribe.auto_paste())
+            transcribe.save_config({"backend": "openai"})
+            transcribe.set_auto_paste(False)
+            self.assertFalse(transcribe.auto_paste())
+            self.assertEqual(transcribe.read_config()["backend"], "openai")
+            # bin/whisper-dictate greps for exactly this.
+            self.assertIn('"auto_paste": "off"', transcribe.config_path().read_text())

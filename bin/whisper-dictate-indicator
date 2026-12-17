@@ -51,6 +51,8 @@ VIEW = {
 
 ind = AppInd.Indicator.new("whisper-dictate", IDLE_ICON, AppInd.IndicatorCategory.APPLICATION_STATUS)
 menu = Gtk.Menu()
+sys.path.insert(0, os.path.expanduser("~/.local/share/whisper-dictate"))
+import transcribe as core  # noqa: E402  (installed by install.sh)
 
 
 def add(label, *args):
@@ -65,6 +67,9 @@ dictate = add("Start dictation", [])
 cancel = add("Discard recording", ["cancel"])
 talk = add("Talk to the Workbench", ["talk"])
 menu.append(Gtk.SeparatorMenuItem())
+paste = Gtk.CheckMenuItem(label="Paste automatically", active=core.auto_paste())
+paste.connect("toggled", lambda item: item.get_active() != core.auto_paste() and core.set_auto_paste(item.get_active()))
+menu.append(paste)
 add("Open Whisper Dictate", ["app"])
 add("Hide this icon").connect("activate", lambda *_: Gtk.main_quit())
 menu.show_all()
@@ -74,10 +79,27 @@ ind.set_menu(menu)
 ind.set_status(AppInd.IndicatorStatus.ACTIVE)
 
 _last = object()  # sentinel so the first poll always applies
+_config_stamp = None
+
+
+def sync_paste():
+    """Follow a change made in the window."""
+    global _config_stamp
+    try:
+        stamp = core.config_path().stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    if stamp != _config_stamp:
+        _config_stamp = stamp
+        try:
+            paste.set_active(core.auto_paste())
+        except ValueError:
+            pass  # a broken config must not stop the icon
 
 
 def poll():
     global _last
+    sync_paste()
     try:
         with open(STATE) as fh:
             state = fh.read().strip()
@@ -90,7 +112,7 @@ def poll():
         icon, label = VIEW.get(state, (IDLE_ICON, ""))
         ind.set_icon_full(icon, state)
         ind.set_label(label, " Transcribing… " if label else "")
-        dictate.set_label("Stop and paste" if state == "recording" else "Start dictation")
+        dictate.set_label(("Stop and paste" if paste.get_active() else "Stop and copy") if state == "recording" else "Start dictation")
         dictate.set_sensitive(state not in ("transcribing", "talk"))
         cancel.set_visible(state == "recording")
         talk.set_label("End Workbench talk" if state == "talk" else "Talk to the Workbench")
