@@ -1,121 +1,98 @@
 # whisper-dictate
 
-Press a keyboard shortcut, speak, press it again — your speech is transcribed
-with Gemini, OpenAI, or [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
-and pasted wherever the cursor is. Works on **GNOME with Wayland or X11**.
+Press a shortcut, speak, press it again: the text lands at your cursor, in any
+app, terminals included. For **GNOME on Wayland or X11**.
 
-- Toggle dictation with one shortcut (default **Ctrl+Alt+D**) — tap to start,
-  tap again to stop, transcribe and paste. No push‑to‑hold.
-- German **and** English out of the box with automatic language detection.
-- Local Whisper fallback when the selected cloud backend fails. Local inference
-  supports NVIDIA/CUDA with automatic CPU fallback.
-- Pastes via the clipboard so it is **keyboard-layout independent**
-  (works with the Austrian QWERTZ layout, umlauts, etc.).
-- A **top-bar indicator** shows “● REC” / “⏳ …” while recording and
-  transcribing, and hides itself when idle.
-
-## Requirements
-
-- Linux and GNOME (Wayland or X11).
-- Python 3.10+.
-- A microphone (PipeWire/PulseAudio default source is used).
-- On Wayland, write access to `/dev/uinput` for the paste keystroke.
-  On X11, the installer uses `xclip` and `xdotool`.
-- For the top-bar indicator: an AppIndicator/SNI GNOME extension enabled
-  (on Ubuntu `ubuntu-appindicators@ubuntu.com`; the installer enables it).
-- Optional: an NVIDIA GPU + driver for fast transcription. Without one it
-  falls back to CPU automatically.
+- **Accurate German, English and mixed tech talk** with OpenAI GPT-Transcribe or
+  Gemini Transcribe, biased towards your own vocabulary list.
+- **Works offline**: Cohere Transcribe 2 runs on this PC (GPU through Vulkan, or
+  CPU). It takes over when the cloud fails, or does everything if you choose it.
+- **A window** with history, engine choice, vocabulary, and a page that compares
+  the engines on your own voice. A **top-bar icon** shows what is running.
+- **Workbench talk**: a spoken conversation through the TWB Workbench's
+  `bin/wb-voice`, if that is installed.
 
 ## Install
 
 ```bash
 git clone <this-repo> ~/dev/whisper-dictate
 cd ~/dev/whisper-dictate
-./install.sh                 # add --no-model to skip the ~3 GB pre-download
+./install.sh                 # --no-model: fetch the 2.4 GB local model on first use
 ```
 
-`install.sh` is idempotent — re-run it after `git pull`. It installs the
-system packages (asks for sudo), creates a private venv, installs the
-scripts, pre-fetches the model, and registers the GNOME shortcut.
+Re-run it after `git pull`, or use `./install.sh --update` for scripts and engine
+only. `--cpu` keeps the local model off the GPU, `--gpu` undoes that. Needs Python
+3.10+ and, on Wayland, write access to `/dev/uinput` for the paste keystroke.
 
-For a first install on a laptop without NVIDIA, use `./install.sh --cpu --no-model`.
-This uses the smaller multilingual Whisper `small` model on CPU for fallback.
-The local model is downloaded on the first local transcription. To prepare it
-ahead of going offline, omit `--no-model`. Use `./install.sh --update` to refresh
-an existing installation's scripts with its current Python environment and desktop
-settings. Run a full install if the clipboard tools for your session are missing.
-Reinstalling preserves the CPU preset. Use `--gpu` to switch back to the CUDA
-preset, or `--cpu` to switch to CPU.
+## Use
 
-Override the shortcut with `SHORTCUT='<Super>r' ./install.sh`.
+| Shortcut | Command | |
+|---|---|---|
+| **Ctrl+Alt+Space** | `whisper-dictate` | Start; press again to stop and paste |
+| **Ctrl+Alt+W** | `whisper-dictate talk` | Start or end Workbench talk |
+| | `whisper-dictate cancel` | Throw the recording away |
+| | `whisper-dictate app` | Open the window |
 
-## Enable cloud dictation
+Change the shortcuts with `SHORTCUT='<Super>r' TALK_SHORTCUT='<Super>t' ./install.sh`
+or in Settings → Keyboard. Ctrl+Alt+D is taken by GNOME's "show desktop".
 
-Choose a provider and enter its API key at the hidden prompt on your own machine.
+## Cloud engines
 
 ```bash
-~/.local/bin/whisper-dictate --configure gemini   # Gemini 3.5 Transcribe
-~/.local/bin/whisper-dictate --configure openai   # OpenAI GPT-Transcribe
-~/.local/bin/whisper-dictate --configure local    # local-only
+whisper-dictate --configure openai   # or gemini, or local
 ```
 
-The choice and saved keys live in
-`${XDG_CONFIG_HOME:-$HOME/.config}/whisper-dictate/config.json` (mode 0600).
-You can also provide `GEMINI_API_KEY` or `OPENAI_API_KEY` in the environment
-of the process launching dictation. The default backend is local until you
-choose a cloud provider. For cloud dictation, the recorded clip goes to the
-selected provider. Dictation displays a notification on cloud failure before
-trying local Whisper. Gemini sends the audio inline with interaction storage
-disabled. Google’s data-use and distribution rules vary by region, including
-special provisions for the EEA, Switzerland, and the UK. See the
-[Gemini API terms](https://aistudio.google.com/docs/terms).
+This asks for the API key and stores it in `~/.config/whisper-dictate/config.json`
+(mode 0600). To keep a key in an existing env file, set `OPENAI_API_KEY_FILE` or
+`GEMINI_API_KEY_FILE` in that config instead. Without a choice everything stays
+local.
 
-[Gemini API pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-transcribe)
-lists a free tier and an estimated paid rate of $0.005 per audio minute.
-[OpenAI API pricing](https://developers.openai.com/api/docs/pricing#transcription-models)
-lists `gpt-transcribe` at $0.0045 per audio minute.
+With a cloud engine, each clip and the vocabulary go to that provider. Clips over
+10 minutes and silent clips are never sent. OpenAI costs $0.0045 per minute
+([pricing](https://developers.openai.com/api/docs/pricing#transcription-models)),
+Gemini about $0.0032 ([pricing](https://aistudio.google.com/docs/pricing)).
 
-## Usage
+Dictated text is kept in `~/.local/state/whisper-dictate/history.jsonl` (last 200
+entries, mode 0600; "Clear" in the window deletes it). Audio is deleted right
+after transcription.
 
-1. Focus any text field (browser, editor, **terminal**, chat …).
-2. Press **Ctrl+Alt+D** → bell + “● Recording”. Speak.
-3. Press **Ctrl+Alt+D** again → “Transcribing…”, then the text is pasted.
-
-## Configuration
-
-Environment overrides for the process launching dictation:
-
-| Var | Default | Meaning |
+| Environment variable | Default | Meaning |
 |---|---|---|
-| `WD_BACKEND` | _(saved choice or local)_ | `gemini`, `openai`, or `local` |
-| `WD_CLOUD_TIMEOUT` | _15–120, based on clip size_ | Cloud socket timeout in seconds before falling back |
-| `WD_MODEL` | `large-v3` (`small` for `--cpu`) | faster-whisper model name |
-| `WD_DEVICE` | `cuda` (`cpu` for `--cpu`) | `cuda` or `cpu` (auto-falls back to cpu) |
-| `WD_COMPUTE` | `auto` (`int8` for `--cpu`) | CT2 compute type (`auto`/`int8`/`float16`/…) |
-| `WD_BEAM` | `1` | beam size (1 = greedy, snappy) |
-| `WD_LANG` | _(auto)_ | hint a language, e.g. `de` |
-| `WD_PASTE_KEY` | `shift+insert` (Wayland), `shift+Insert` (X11) | key sequence used to paste (see the active desktop tool for syntax) |
+| `WD_BACKEND` | saved choice, else `local` | `openai`, `gemini` or `local` |
+| `WD_LANG` | German and English | Force one language, e.g. `de` |
+| `WD_CLOUD_TIMEOUT` | 12–120 s by clip size | Then the local model takes over |
+| `WD_PASTE_KEY` | `shift+insert` | Paste keystroke |
+| `WD_WB_VOICE` | `~/workbench/bin/wb-voice` | Workbench talk command |
+
+## Why these models
+
+Word error rate, measured 17 December 2026 with this repo's settings:
+
+| Model | Dictation set | FLEURS German |
+|---|---|---|
+| GPT-Transcribe + vocabulary | **0.5 %** | 3.5 % |
+| Gemini Transcribe 1 + vocabulary | 1.1 % | 3.4 % |
+| Soniox v6 + vocabulary | 1.9 % | 3.6 % |
+| Cohere Transcribe 2 (local, Q8) | 2.2 % | 3.0 % |
+| ElevenLabs Scribe v3 + vocabulary | 3.8 % | **2.9 %** |
+| Whisper large-v3 (the previous engine) | 4.3 % | 4.9 % |
+| Deepgram Nova-3 + vocabulary | 4.3 % | 8.7 % |
+
+The dictation set is 24 short sentences with an Austrian accent and English tech
+terms, spoken by OpenAI's text-to-speech, which may favour OpenAI's model. FLEURS
+is 100 clips of read German. With samples this small, differences under about two
+points are noise. Use the Compare page for your own voice.
 
 ## How it works
 
 ```
-Ctrl+Alt+D ──> whisper-dictate (toggle)
-  press 1:  ffmpeg records the default mic -> /run/user/$UID/whisper-dictate/rec.wav
-            writes state "recording"
-  press 2:  stop ffmpeg -> state "transcribing" -> transcribe.py
-            (selected cloud service, or local faster-whisper) -> text
-            -> clipboard + primary -> Shift+Insert
-            -> state "idle"  (cleared on every exit path via trap)
-
-whisper-dictate-indicator (autostarted daemon)
-  polls the state file every 250 ms and shows / hides the top-bar icon
+whisper-dictate            toggle: ffmpeg records -> transcribe.py -> clipboard -> Shift+Insert
+whisper-dictate-indicator  top-bar icon, polls the state file
+whisper-dictate-app        window, runs the same commands and reads the same files
+transcribe.py              cloud engines, local model server, history, comparison
 ```
 
-State and the recording live in `$XDG_RUNTIME_DIR/whisper-dictate/`
-(tmpfs; the audio is deleted right after transcription). The indicator
-is decoupled — it only reads the state file, so the wrapper never
-blocks on it and either part can be restarted independently. The last
-run's stderr is in `~/.local/share/whisper-dictate/last-run.log`.
+State and the recording live in `$XDG_RUNTIME_DIR/whisper-dictate/` (tmpfs).
 
 ### Design notes (non-obvious decisions)
 
@@ -142,6 +119,9 @@ run's stderr is in `~/.local/share/whisper-dictate/last-run.log`.
   GNOME-spawned script has no controlling tty, so a plain `&` already
   lets `ffmpeg` outlive the script; STOP escalates SIGINT→TERM→KILL and
   sweeps strays so a recorder can never run away.
+- **The local model runs in its own server process.** Loading takes 5–12 s, so
+  `transcribe.py --serve` keeps it warm and exits after 10 idle minutes to free
+  the GPU memory. It starts with the recording when the clip will need it.
 - **Indicator is a separate polling daemon, not driven by the wrapper.**
   A persistent panel item needs a long-lived process with a GLib loop;
   the short-lived toggle script can't host one. Coupling them (signals/
@@ -152,35 +132,25 @@ run's stderr is in `~/.local/share/whisper-dictate/last-run.log`.
   item (via the GNOME extension) is the only robust top-bar option, and
   it needs no logout once the extension is active.
 
-## Latency
-
-Cloud requests start when you stop recording. Local Whisper loads its model
-on demand (historically around 10–15 s with CUDA for `large-v3`). The
-first local run can take longer if it needs to download the model.
-
 ## Troubleshooting
 
-- **“Busy — still transcribing”** that never clears: a stuck recorder.
-  `pkill -INT -f 'ffmpeg.*whisper-dictate'` and remove
-  `$XDG_RUNTIME_DIR/whisper-dictate/state.lock`.
-- **Nothing pastes:** check `~/.local/share/whisper-dictate/last-run.log`.
-  Confirm `/dev/uinput` is writable and `ydotool key shift+insert` works.
-- **GPU errors in the log:** it auto-falls back to CPU; check NVIDIA
-  driver/CUDA. `WD_DEVICE=cpu` forces CPU.
-- **Hallucinated text on silence** (e.g. “das ist ein Test”): a known
-  Whisper trait on near-silence; harmless when you actually speak.
-- **No top-bar icon:** the AppIndicator extension isn't active. Check
-  `gnome-extensions list --enabled | grep -i appindicator`; enable it
-  with `gnome-extensions enable ubuntu-appindicators@ubuntu.com`. Check
-  the daemon runs: `pgrep -af whisper-dictate-indicator`.
+- **Nothing pastes:** see `~/.local/share/whisper-dictate/last-run.log`. Check that
+  `/dev/uinput` is writable. The text is on the clipboard either way.
+- **Local model fails:** see `~/.local/share/whisper-dictate/local.log`;
+  `./install.sh --cpu` avoids the GPU.
+- **"Nothing heard":** the default microphone delivered silence.
+- **No top-bar icon:** enable the AppIndicator extension:
+  `gnome-extensions enable ubuntu-appindicators@ubuntu.com`.
+
+Tests: `python3 -m unittest discover -s tests`
 
 ## Uninstall
 
 ```bash
-rm -f  ~/.local/bin/whisper-dictate ~/.local/bin/whisper-dictate-indicator
-rm -f  ~/.config/autostart/whisper-dictate-indicator.desktop
-rm -rf ~/.local/share/whisper-dictate
 pkill -f whisper-dictate-indicator
-# then remove the "Whisper Dictate" entry in
-# Settings → Keyboard → Keyboard Shortcuts
+rm -f ~/.local/bin/whisper-dictate{,-indicator,-app}
+rm -f ~/.config/autostart/whisper-dictate-indicator.desktop
+rm -f ~/.local/share/applications/at.jonastuechler.WhisperDictate.desktop
+rm -rf ~/.local/share/whisper-dictate ~/.config/whisper-dictate ~/.local/state/whisper-dictate
+# then remove both entries in Settings → Keyboard → Keyboard Shortcuts
 ```

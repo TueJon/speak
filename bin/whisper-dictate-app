@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""The Whisper Dictate window: dictate, history, settings, compare engines, Workbench talk.
+
+It starts the same `whisper-dictate` commands as the shortcuts and reads the files
+they write, so everything keeps working when the window is closed.
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, GLib, Gtk
+
+DATA = Path.home() / ".local/share/whisper-dictate"
+sys.path.insert(0, str(DATA))
+import transcribe as core  # noqa: E402  (installed next to the model)
+
+BIN = str(Path.home() / ".local/bin/whisper-dictate")
+PYTHON = str(DATA / "venv/bin/python")
+RUN = core.runtime_dir()
+WB_VOICE = Path(os.environ.get("WD_WB_VOICE", Path.home() / "workbench/bin/wb-voice"))
+BACKENDS = [
+    ("openai", "OpenAI GPT-Transcribe", "Cloud. Best with mixed German and tech terms."),
+    ("gemini", "Google Gemini Transcribe", "Cloud."),
+    ("local", "Cohere Transcribe 2 on this PC", "Private, works offline."),
+]
+ENGINE_NAMES = {"gpt-transcribe": "OpenAI", "gemini-transcribe-1": "Gemini", "local": "On this PC"}
+
+
+def read(path):
+    try:
+        return path.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def launch(*args):
+    subprocess.Popen([BIN, *args], start_new_session=True)
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Whisper Dictate", default_width=620, default_height=720)
+        self.toasts = Adw.ToastOverlay()
+        self.stack = Adw.ViewStack()
+        header = Adw.HeaderBar(title_widget=Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE))
+        view = Adw.ToolbarView(content=self.toasts)
+        view.add_top_bar(header)
+        self.toasts.set_child(self.stack)
+        self.set_content(view)
+        self.state = self.history_stamp = self.talk_text = None
+        self.recorder = None
+        pages = [("dictate", "Dictate", "audio-input-microphone-symbolic", self.dictate_page()),
+                 ("compare", "Compare", "view-list-symbolic", self.compare_page()),
+                 ("settings", "Settings", "emblem-system-symbolic", self.settings_page())]
+        if os.access(WB_VOICE, os.X_OK):
+            pages.insert(1, ("talk", "Talk", "call-start-symbolic", self.talk_page()))
+        for name, title, icon, page in pages:
+            self.stack.add_titled_with_icon(page, name, title, icon)
+        self.refresh()
+        GLib.timeout_add(250, self.refresh)
+        self.connect("close-request", self.on_close)
+
+    @staticmethod
+    def button(label, handler, *classes):
+        button = Gtk.Button(label=label, halign=Gtk.Align.CENTER)
+        for name in classes:
+            button.add_css_class(name)
+        button.connect("clicked", handler)
+        return button
+
+    @staticmethod
+    def column(*children):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=24, margin_bottom=24,
+                      margin_start=18, margin_end=18)
+        for child in children:
+            box.append(child)
+        return Gtk.ScrolledWindow(child=Adw.Clamp(child=box, maximum_size=640), vexpand=True,
+                                  hscrollbar_policy=Gtk.PolicyType.NEVER)
+
+    @staticmethod
+    def hint(text):
+        label = Gtk.Label(label=text, wrap=True, justify=Gtk.Justification.CENTER)
+        label.add_css_class("dim-label")
+        return label
+
+    # ---- Dictate -------------------------------------------------------------------------
+    def dictate_page(self):
+        self.record = self.button("Start dictation", lambda *_: launch(), "pill", "suggested-action")
+        self.discard = self.button("Discard", lambda *_: launch("cancel"), "flat")
+        self.status = self.hint("")
+        self.history = Adw.PreferencesGroup(title="History")
+        clear = self.button("Clear", self.clear_history, "flat")
+        self.history.set_header_suffix(clear)
+        self.rows = []
+        return self.column(self.record, self.discard, self.status, self.history)
+
+    def clear_history(self, *_):
+        core.history_path().unlink(missing_ok=True)
+
+    def copy(self, text):
+        self.get_clipboard().set(text)
+        self.toasts.add_toast(Adw.Toast(title="Copied", timeout=1))
+
+    def text_row(self, text, subtitle):
+        row = Adw.ActionRow(title=GLib.markup_escape_text(text), subtitle=GLib.markup_escape_text(subtitle),
+                            title_lines=0)
+        copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Copy", valign=Gtk.Align.CENTER)
+        copy.add_css_class("flat")
+        copy.connect("clicked", lambda *_: self.copy(text))
+        row.add_suffix(copy)
+        return row
+
+    def show_history(self):
+        for row in self.rows:
+            self.history.remove(row)
+        self.rows = []
+        for entry in reversed(core.read_history()[-50:]):
+            engine = ENGINE_NAMES.get(entry.get("engine"), entry.get("engine"))
+            when = entry.get("time", "").replace("T", " ")[:16]
+            self.rows.append(self.text_row(entry.get("text", ""), f"{when} · {engine} · {entry.get('seconds')} s"))
+        if not self.rows:
+            self.rows.append(Adw.ActionRow(title="Nothing dictated yet"))
+        for row in self.rows:
+            self.history.add(row)
+
+    # ---- Workbench talk ------------------------------------------------------------------
+    def talk_page(self):
+        self.talk = self.button("Start talking", lambda *_: launch("talk"), "pill", "suggested-action")
+        self.talk_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                                      top_margin=12, bottom_margin=12, left_margin=12, right_margin=12,
+                                      vexpand=True, height_request=360)
+        self.talk_view.add_css_class("card")
+        return self.column(self.talk, self.hint(
+            "Talk with the Workbench; Codex does the work. Uses the default microphone and speakers. "
+            "Costs $0.05 per minute while it is open and ends after 5 quiet minutes."), self.talk_view)
+
+    # ---- Compare -------------------------------------------------------------------------
+    def compare_page(self):
+        self.sample = self.button("Record a sample", self.toggle_sample, "pill", "suggested-action")
+        self.results = Adw.PreferencesGroup()
+        self.result_rows = []
+        return self.column(self.sample, self.hint(
+            "Say a typical sentence. Every engine you have a key for transcribes the same clip, "
+            "so it is also sent to the cloud services."), self.results)
+
+    def toggle_sample(self, *_):
+        clip = RUN / "compare.wav"
+        if self.recorder is None:
+            clip.unlink(missing_ok=True)
+            self.recorder = subprocess.Popen(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "pulse", "-i", "default",
+                 "-ac", "1", "-ar", "16000", str(clip)], stdin=subprocess.DEVNULL)
+            self.sample.set_label("Stop and compare")
+            return
+        recorder, self.recorder = self.recorder, None
+        self.sample.set_label("Comparing…")
+        self.sample.set_sensitive(False)
+
+        def work():
+            try:
+                recorder.send_signal(signal.SIGINT)
+                recorder.wait(timeout=5)
+                done = subprocess.run([PYTHON, str(DATA / "transcribe.py"), "--compare", str(clip)],
+                                      capture_output=True, text=True)
+                results = json.loads(done.stdout)
+            except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+                recorder.kill()
+                results = [{"engine": "Comparison", "error": str(exc), "seconds": 0}]
+            clip.unlink(missing_ok=True)
+            GLib.idle_add(self.show_results, results)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_results(self, results):
+        for row in self.result_rows:
+            self.results.remove(row)
+        self.result_rows = [
+            self.text_row(r.get("text") or r.get("error") or "(nothing heard)",
+                          f"{ENGINE_NAMES.get(r['engine'], r['engine'])} · {r['seconds']} s") for r in results]
+        for row in self.result_rows:
+            self.results.add(row)
+        self.sample.set_label("Record a sample")
+        self.sample.set_sensitive(True)
+
+    # ---- Settings ------------------------------------------------------------------------
+    def settings_page(self):
+        config = core.read_config()
+        engines = Adw.PreferencesGroup(
+            title="Engine", description="If the cloud fails or a clip is longer than 10 minutes, "
+                                        "this PC transcribes it.")
+        first = None
+        current = config.get("backend", "local")
+        for backend, title, subtitle in BACKENDS:
+            usable = backend == "local" or bool(core.api_key(config, backend))
+            check = Gtk.CheckButton(active=backend == current, valign=Gtk.Align.CENTER, group=first)
+            first = first or check
+            check.connect("toggled", self.set_backend, backend)
+            row = Adw.ActionRow(title=title, subtitle=subtitle if usable else
+                                f"Needs a key: whisper-dictate --configure {backend}",
+                                activatable_widget=check, sensitive=usable)
+            row.add_prefix(check)
+            engines.add(row)
+        words = Adw.PreferencesGroup(
+            title="Vocabulary", description="Names and terms the cloud engines should spell correctly, "
+                                            "one per line. The first 100 are sent with each clip.")
+        self.words = Gtk.TextView(top_margin=12, bottom_margin=12, left_margin=12, right_margin=12,
+                                  height_request=220, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.words.add_css_class("card")
+        self.words.get_buffer().set_text(read(core.vocabulary_path()))
+        words.add(self.words)
+        return self.column(engines, words, self.button("Save vocabulary", self.save_words, "pill"))
+
+    def set_backend(self, check, backend):
+        if check.get_active():
+            config = core.read_config()
+            config["backend"] = backend
+            core.save_config(config)
+
+    def save_words(self, *_):
+        buffer = self.words.get_buffer()
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
+        core.write_private(core.vocabulary_path(), text.rstrip() + "\n")
+        self.toasts.add_toast(Adw.Toast(title="Vocabulary saved", timeout=2))
+
+    # ---- Live state ----------------------------------------------------------------------
+    def refresh(self):
+        state = read(RUN / "state").strip() or "idle"
+        talking = (RUN / "talk.pid").exists()
+        if (state, talking) != self.state:
+            self.state = (state, talking)
+            recording = state == "recording"
+            self.record.set_label({"recording": "Stop and copy", "transcribing": "Transcribing…"}.get(
+                state, "Start dictation"))
+            self.record.set_sensitive(state != "transcribing" and not talking)
+            self.discard.set_visible(recording)
+            self.status.set_label("Listening…" if recording else
+                                  "Use the shortcut in any app: the text lands at your cursor.")
+            if hasattr(self, "talk"):
+                self.talk.set_label("End talk" if talking else "Start talking")
+        try:
+            stamp = core.history_path().stat().st_mtime_ns
+        except OSError:
+            stamp = 0
+        if stamp != self.history_stamp:
+            self.history_stamp = stamp
+            self.show_history()
+        if hasattr(self, "talk_view") and (text := read(RUN / "talk.log").strip()) != self.talk_text:
+            self.talk_text = text
+            buffer = self.talk_view.get_buffer()
+            buffer.set_text(text)
+            self.talk_view.scroll_to_iter(buffer.get_end_iter(), 0, False, 0, 0)
+        return True
+
+    def on_close(self, *_):
+        if self.recorder:
+            self.recorder.kill()
+            (RUN / "compare.wav").unlink(missing_ok=True)
+        return False
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="at.jonastuechler.WhisperDictate")
+
+    def do_activate(self):
+        (self.get_active_window() or Window(self)).present()
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))
