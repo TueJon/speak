@@ -142,3 +142,8 @@ class CloudTranscriptionTests(unittest.TestCase):
             self.assertEqual(transcribe.read_config()["backend"], "openai")
             # bin/whisper-dictate greps for exactly this.
             self.assertIn('"auto_paste": "off"', transcribe.config_path().read_text())
+
+    def test_shortcuts_are_shown_the_way_people_read_them(self):
+        self.assertEqual(transcribe.shortcut_label("<Control><Alt>space"), "Ctrl+Alt+Space")
+        self.assertEqual(transcribe.shortcut_label("<Primary><Shift>F5"), "Ctrl+Shift+F5")
+        self.assertEqual(transcribe.shortcut_label(""), "")

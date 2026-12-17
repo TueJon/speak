@@ -80,6 +80,20 @@ ind.set_status(AppInd.IndicatorStatus.ACTIVE)
 
 _last = object()  # sentinel so the first poll always applies
 _config_stamp = None
+_keys = core.shortcuts()
+
+
+def label(text, action):
+    """Menu text with the shortcut, e.g. 'Start dictation    Ctrl+Alt+Space'."""
+    return f"{text}    {_keys[action]}" if _keys.get(action) else text
+
+
+def sync_shortcuts():
+    """Follow a change made in GNOME's keyboard settings."""
+    global _keys, _last
+    if (keys := core.shortcuts()) != _keys:
+        _keys, _last = keys, object()
+    return True
 
 
 def sync_paste():
@@ -109,16 +123,18 @@ def poll():
         state = "talk"
     if state != _last:
         _last = state
-        icon, label = VIEW.get(state, (IDLE_ICON, ""))
+        icon, panel = VIEW.get(state, (IDLE_ICON, ""))
         ind.set_icon_full(icon, state)
-        ind.set_label(label, " Transcribing… " if label else "")
-        dictate.set_label(("Stop and paste" if paste.get_active() else "Stop and copy") if state == "recording" else "Start dictation")
+        ind.set_label(panel, " Transcribing… " if panel else "")
+        stop = "Stop and paste" if paste.get_active() else "Stop and copy"
+        dictate.set_label(label(stop if state == "recording" else "Start dictation", "dictate"))
         dictate.set_sensitive(state not in ("transcribing", "talk"))
         cancel.set_visible(state == "recording")
-        talk.set_label("End Workbench talk" if state == "talk" else "Talk to the Workbench")
+        talk.set_label(label("End Workbench talk" if state == "talk" else "Talk to the Workbench", "talk"))
     return True  # keep the GLib timeout alive
 
 
 GLib.timeout_add(250, poll)
+GLib.timeout_add_seconds(5, sync_shortcuts)
 poll()
 Gtk.main()

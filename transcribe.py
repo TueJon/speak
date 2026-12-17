@@ -52,6 +52,30 @@ def config_path():
     return Path(root) / "whisper-dictate" / "config.json"
 
 
+def shortcut_label(accelerator):
+    """'<Control><Alt>space' -> 'Ctrl+Alt+Space'"""
+    *modifiers, key = accelerator.replace("<", "").split(">")
+    names = {"Control": "Ctrl", "Primary": "Ctrl"}
+    return "+".join([names.get(m, m) for m in modifiers] + [key[:1].upper() + key[1:]]) if key else ""
+
+
+def shortcuts():
+    """The GNOME shortcuts that start dictation and Workbench talk, as {"dictate": ..., "talk": ...}."""
+    from gi.repository import Gio  # system Python only
+
+    base = "org.gnome.settings-daemon.plugins.media-keys"
+    source = Gio.SettingsSchemaSource.get_default()
+    if not source or not source.lookup(base, True):
+        return {}
+    found = {}
+    for path in Gio.Settings.new(base).get_strv("custom-keybindings"):
+        entry = Gio.Settings.new_with_path(f"{base}.custom-keybinding", path)
+        program, _, action = entry.get_string("command").strip().partition(" ")
+        if program.endswith("/whisper-dictate") and action in ("", "talk"):
+            found[action or "dictate"] = shortcut_label(entry.get_string("binding"))
+    return found
+
+
 def auto_paste():
     return read_config().get("auto_paste", "on") != "off"
 

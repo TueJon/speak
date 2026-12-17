@@ -34,7 +34,7 @@ only. `--cpu` keeps the local model off the GPU, `--gpu` undoes that. Needs Pyth
 | | `whisper-dictate app` | Open the window |
 
 Change the shortcuts with `SHORTCUT='<Super>r' TALK_SHORTCUT='<Super>t' ./install.sh`
-or in Settings → Keyboard. Ctrl+Alt+D is taken by GNOME's "show desktop".
+or in Settings → Keyboard; the top-bar menu and the window show the current ones. Ctrl+Alt+D is taken by GNOME's "show desktop".
 
 "Paste automatically" in the top-bar menu or in Settings turns the paste off; the
 text then only goes to the clipboard.

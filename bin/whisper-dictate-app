@@ -57,6 +57,7 @@ class Window(Adw.ApplicationWindow):
         self.set_content(view)
         self.state = self.history_stamp = self.talk_text = None
         self.recorder = None
+        self.keys = core.shortcuts()
         pages = [("dictate", "Dictate", "audio-input-microphone-symbolic", self.dictate_page()),
                  ("compare", "Compare", "view-list-symbolic", self.compare_page()),
                  ("settings", "Settings", "emblem-system-symbolic", self.settings_page())]
@@ -139,7 +140,7 @@ class Window(Adw.ApplicationWindow):
                                       vexpand=True, height_request=360)
         self.talk_view.add_css_class("card")
         return self.column(self.talk, self.hint(
-            "Talk with the Workbench; Codex does the work. Uses the default microphone and speakers. "
+            f"Shortcut: {self.keys.get('talk') or 'none set'}. Codex does the work. Uses the default microphone and speakers. "
             "Costs $0.05 per minute while it is open and ends after 5 quiet minutes."), self.talk_view)
 
     # ---- Compare -------------------------------------------------------------------------
@@ -250,9 +251,8 @@ class Window(Adw.ApplicationWindow):
             self.record.set_sensitive(state != "transcribing" and not talking)
             self.discard.set_visible(recording)
             self.status.set_label("Listening…" if recording else
-                                  "Use the shortcut in any app: the text lands at your cursor."
-                                  if self.paste.get_active() else
-                                  "Use the shortcut in any app: the text goes to your clipboard.")
+                                  f"Press {self.keys.get('dictate') or 'your shortcut'} in any app: the text " +
+                                  ("lands at your cursor." if paste else "goes to your clipboard."))
             if hasattr(self, "talk"):
                 self.talk.set_label("End talk" if talking else "Start talking")
         try:
