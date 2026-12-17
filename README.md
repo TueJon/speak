@@ -22,7 +22,7 @@ cd ~/dev/whisper-dictate
 
 Re-run it after `git pull`, or use `./install.sh --update` for scripts and engine
 only. `--cpu` keeps the local model off the GPU, `--gpu` undoes that. Needs Python
-3.10+ and, on Wayland, write access to `/dev/uinput` for the paste keystroke.
+3.10+.
 
 ## Use
 
@@ -105,14 +105,13 @@ State and the recording live in `$XDG_RUNTIME_DIR/whisper-dictate/` (tmpfs).
   possible. Shift+Insert is the one paste key that works both in VTE
   terminals (which paste the *primary* selection) and in GTK/Qt/LibreOffice/
   JetBrains apps (which paste the *clipboard*) — so the text is put on both.
-- **Clipboard paste, not key-typing.** `ydotool type` emits US scancodes
-  and would mangle the Austrian QWERTZ layout; `wtype` needs the virtual
+- **Clipboard paste, not key-typing.** Typing key codes would mangle the Austrian QWERTZ layout; `wtype` needs the virtual
   keyboard protocol that GNOME/Mutter does not implement. Clipboard paste
   is the only layout-safe route.
-- **`ydotool` 0.1.8 is daemonless** on Ubuntu (no `ydotoold`); it opens
-  `/dev/uinput` directly, hence the `/dev/uinput` access requirement and
-  the `--delay` before the keystroke (the freshly created virtual input
-  device must be enumerated by Mutter first).
+- **`press_keys.py` sends the paste keys to mutter over D-Bus** (its private
+  RemoteDesktop interface, so a GNOME upgrade can break it). ydotool 1.x needs a
+  daemon, and a short-lived uinput keyboard was gone before mutter had opened it.
+  GNOME shows its screen-sharing icon for a moment. X11 uses `xdotool`.
 - **Lock fd is closed (`9>&-`) on every backgrounded child.** bash fds
   from `exec N>` are inherited and are *not* close-on-exec, so `ffmpeg`/
   `wl-copy`/`paplay` would otherwise keep the `flock` held and wedge
@@ -137,8 +136,7 @@ State and the recording live in `$XDG_RUNTIME_DIR/whisper-dictate/` (tmpfs).
 
 ## Troubleshooting
 
-- **Nothing pastes:** see `~/.local/share/whisper-dictate/last-run.log`. Check that
-  `/dev/uinput` is writable. The text is on the clipboard either way.
+- **Nothing pastes:** see `~/.local/share/whisper-dictate/last-run.log`. The text is on the clipboard either way.
 - **Local model fails:** see `~/.local/share/whisper-dictate/local.log`;
   `./install.sh --cpu` avoids the GPU.
 - **"Nothing heard":** the default microphone delivered silence.

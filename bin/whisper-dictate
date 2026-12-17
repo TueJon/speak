@@ -171,8 +171,7 @@ if [ -f "$PIDFILE" ]; then
             notify "Clipboard failed — see $LOG"
             exit 1
         fi
-        # Give daemonless ydotool 0.1.8 time to register its virtual device.
-        paste=(ydotool key --delay 300 "${WD_PASTE_KEY:-shift+insert}")
+        paste=(/usr/bin/python3 "$WD_HOME/press_keys.py" "${WD_PASTE_KEY:-shift+insert}")
     fi
     # Written by transcribe.py's save_config, so the format is fixed.
     if grep -q '"auto_paste": "off"' "${XDG_CONFIG_HOME:-$HOME/.config}/whisper-dictate/config.json" 2>/dev/null; then

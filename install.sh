@@ -8,12 +8,12 @@ WD_HOME="$HOME/.local/share/whisper-dictate"
 BIN_DIR="$HOME/.local/bin"
 SHORTCUT="${SHORTCUT:-}"            # Optional override of the dictation shortcut
 TALK_SHORTCUT="${TALK_SHORTCUT:-}"  # Optional override of the Workbench talk shortcut
-APT_PKGS=(curl ffmpeg libnotify-bin pulseaudio-utils python3-venv gir1.2-gtk-4.0 gir1.2-adw-1
+APT_PKGS=(curl ffmpeg libnotify-bin pulseaudio-utils python3-venv python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
     gir1.2-ayatanaappindicator3-0.1 libvulkan1)
 case "${XDG_SESSION_TYPE:-}" in
     x11) APT_PKGS+=(xdotool xclip) ;;
-    wayland) APT_PKGS+=(ydotool wl-clipboard) ;;
-    *) APT_PKGS+=(xdotool xclip ydotool wl-clipboard) ;;
+    wayland) APT_PKGS+=(wl-clipboard) ;;
+    *) APT_PKGS+=(xdotool xclip wl-clipboard) ;;
 esac
 
 skip_model=false
@@ -45,6 +45,7 @@ install_script() {
 
 install_scripts() {
     install_script "$REPO_DIR/transcribe.py" "$WD_HOME/transcribe.py"
+    install_script "$REPO_DIR/press_keys.py" "$WD_HOME/press_keys.py"
     install_script "$REPO_DIR/bin/whisper-dictate" "$BIN_DIR/whisper-dictate"
     install_script "$REPO_DIR/bin/whisper-dictate-indicator" "$BIN_DIR/whisper-dictate-indicator"
     install_script "$REPO_DIR/bin/whisper-dictate-app" "$BIN_DIR/whisper-dictate-app"
@@ -103,14 +104,6 @@ if [ "${#missing[@]}" -gt 0 ]; then
     fi
 else
     say "System packages already present."
-fi
-
-# /dev/uinput access is required for ydotool to synthesize the paste.
-if [[ "${XDG_SESSION_TYPE:-}" != x11 ]] && ! [ -w /dev/uinput ]; then
-    warn "/dev/uinput is not writable by you. Add yourself to the 'input'"
-    warn "group or add a udev rule, then re-login:"
-    warn "  echo 'KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\"' | sudo tee /etc/udev/rules.d/99-uinput.rules"
-    warn "  sudo usermod -aG input \"$USER\"   # then log out and back in"
 fi
 
 # 2) Python venv + local engine -----------------------------------------

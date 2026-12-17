@@ -25,7 +25,7 @@ class InstallTests(unittest.TestCase):
                 .replace('AUTO="$HOME/.config/autostart/whisper-dictate-indicator.desktop"',
                          f'AUTO="{root}/autostart/whisper-dictate-indicator.desktop"')
             )
-            for name in ("transcribe.py", "requirements.txt", "vocabulary.example.txt"):
+            for name in ("transcribe.py", "press_keys.py", "requirements.txt", "vocabulary.example.txt"):
                 (root / name).symlink_to(REPO / name)
             for program in ("whisper-dictate", "whisper-dictate-indicator", "whisper-dictate-app"):
                 (bin_dir / program).symlink_to(REPO / "bin" / program)
