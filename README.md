@@ -161,3 +161,10 @@ rm -f ~/.local/share/applications/at.jonastuechler.WhisperDictate.desktop
 rm -rf ~/.local/share/whisper-dictate ~/.config/whisper-dictate ~/.local/state/whisper-dictate
 # then remove both entries in Settings → Keyboard → Keyboard Shortcuts
 ```
+
+### Optional Gemini Live desktop control
+
+When `~/workbench/bin/wb-live` is installed, the top-bar menu offers **Toggle Gemini Live desktop…**.
+This starts a separately confirmed, metered Google session sharing the primary display and microphone.
+Input goes to the focused app. Stop through GNOME’s orange sharing indicator or the same menu.
+See Workbench’s `scripts/desktop-control/README.md` for setup. Dictation and Talk shortcuts are unchanged.
