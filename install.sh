@@ -323,7 +323,7 @@ def setk(path, key, val):
     subprocess.check_call(["gsettings", "set", f"{B}.custom-keybinding:{path}", key, val])
 
 cur = subprocess.check_output(["gsettings", "get", B, "custom-keybindings"]).decode().strip()
-lst = [] if cur in ("@as []", "[]") else ast.literal_eval(cur)
+lst = [] if cur in ("@as []", "[]", "") else ast.literal_eval(cur)
 
 # Reuse a slot we installed before, also under the old name (idempotent).
 slot = None
@@ -394,7 +394,7 @@ import ast, subprocess, sys
 bin_dir, old = sys.argv[1:]
 B = "org.gnome.settings-daemon.plugins.media-keys"
 cur = subprocess.check_output(["gsettings", "get", B, "custom-keybindings"]).decode().strip()
-lst = [] if cur in ("@as []", "[]") else ast.literal_eval(cur)
+lst = [] if cur in ("@as []", "[]", "") else ast.literal_eval(cur)
 gone = [p for p in lst if ast.literal_eval(subprocess.check_output(
     ["gsettings", "get", f"{B}.custom-keybinding:{p}", "command"]).decode().strip())
     in (f"{bin_dir}/speak talk", f"{bin_dir}/{old} talk")]
@@ -424,7 +424,11 @@ finish() {
             "they are installed. Then run this installer again."
         exit 1
     fi
-    say "$1 speak $version. Run speak --configure openai (or gemini, ...) to enable cloud dictation."
+    if [[ "$1" == Installed ]] && ! grep -q '"onboarded"' "${XDG_CONFIG_HOME:-$HOME/.config}/speak/config.json" 2>/dev/null; then
+        say "Installed speak $version. Open Speak from your apps (or run speak app) to set it up."
+    else
+        say "$1 speak $version."
+    fi
 }
 
 migrate_old_name
@@ -487,5 +491,8 @@ fi
 write_autostart
 restart_indicator
 
-say "Make sure $BIN_DIR is on your PATH, then press the shortcut to dictate."
+case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) warn "$BIN_DIR is not on your PATH; the shortcuts work anyway, but add it to use speak in a terminal." ;;
+esac
 finish Installed
