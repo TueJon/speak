@@ -232,5 +232,5 @@ rm -f ~/.local/share/icons/hicolor/scalable/apps/at.jonastuechler.Speak.svg ~/.l
 ## Contributing and license
 
 Bug reports and tested pull requests are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md) and the
-[changelog](CHANGELOG.md). MIT licensed. Made by [Jonas Tüchler](https://jonastuechler.at)
+[changelog](CHANGELOG.md); planned work is in the [roadmap](ROADMAP.md). MIT licensed. Made by [Jonas Tüchler](https://jonastuechler.at)
 (mail@jonastuechler.at).
