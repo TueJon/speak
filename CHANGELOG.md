@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.1.0
+
+A failed transcription no longer costs you what you said.
+
+- **Recordings survive.** If every engine fails, the recording is kept instead of deleted. The window lists it under
+  *Not transcribed yet* with Try again, Play and Delete; the top-bar menu shows the number; `speak retry` does it in a
+  terminal. Recordings are written to disk, so one cut off by a crash or a reboot is recovered.
+- **Settings → Recordings**: keep only failed ones (default) or all, for 1, 7, 30 (default) or 90 days or until deleted.
+  With *All*, the history can play a dictation or transcribe it again.
+- **More robust fallback.** Clips over 10 minutes no longer skip the cloud: they go to the engines that take them. An
+  unexpected error or an empty answer hands the clip to the next engine. The local model runs on the CPU if the graphics
+  card fails, and long clips get enough time. Without a local model, passing errors get a second round instead of a wait
+  for a 2.4 GB download.
+- **Says what is wrong.** No credits left, spending limit reached, key rejected, rate limit, service down or no
+  connection: shown next to the engine in Settings with a link to the right page, in the history, and for problems only
+  you can fix as a banner and a notification once a day, even when another engine took over.
+- **Fix**: a history that could not be written (full disk) discarded the finished text.
+- **Fix**: an empty result from live transcription discarded the recording; the file is now transcribed as usual.
+
 ## 1.0.4 (2026-12-21)
 
 - Sounds can be changed in Settings → Output: Classic (the desktop's sounds), Subtle (Speak's own, shorter and

@@ -16,7 +16,7 @@ ffmpeg() {
     exec -a ffmpeg python3 -c '
 import signal, sys, time
 signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
-open(sys.argv[-1], "wb").write(b"audio")
+open(sys.argv[-1], "wb").write(b"audio" * 8000)
 while True: time.sleep(0.05)
 ' "$@"
 }
@@ -31,6 +31,7 @@ FAKE_PYTHON = """#!/bin/sh
 [ "$2" = --preload ] && exit 0
 echo "transcribe $2" >> "$SPEAK_TEST_ROOT/calls"
 while [ ! -f "$SPEAK_TEST_ROOT/release" ]; do sleep 0.02; done
+[ -f "$SPEAK_TEST_ROOT/fail" ] && { echo "speak: openai: HTTP 500; offline" >&2; exit 1; }
 echo "Hallo Welt"
 """
 
@@ -49,9 +50,11 @@ class CancelTests(unittest.TestCase):
         self.wrapper.write_text((REPO / "bin/speak").read_text().replace("$HOME/.local/share/speak", str(app)))
         (root / "hooks.bash").write_text(HOOKS)
         self.state = root / "runtime/speak"
+        self.clips = root / "state/speak/recordings"
         self.env = os.environ | {
             "BASH_ENV": str(root / "hooks.bash"), "SPEAK_TEST_ROOT": str(root),
             "XDG_RUNTIME_DIR": str(root / "runtime"), "XDG_CONFIG_HOME": str(root / "config"),
+            "XDG_STATE_HOME": str(root / "state"),
             "XDG_SESSION_TYPE": "x11",
         }
 
@@ -61,6 +64,9 @@ class CancelTests(unittest.TestCase):
 
     def speak(self, *args):
         return subprocess.run(["bash", str(self.wrapper), *args], env=self.env, timeout=10).returncode
+
+    def recordings(self):
+        return sorted(p.name for p in self.clips.iterdir())
 
     def calls(self):
         try:
@@ -82,7 +88,7 @@ class CancelTests(unittest.TestCase):
         self.assertIn("sounds/cancel.oga", calls)
         self.assertNotIn("window-attention", calls)
         self.assertNotIn("transcribe", calls)
-        self.assertFalse((self.state / "rec.wav").exists())
+        self.assertEqual(self.recordings(), [])
         self.assertFalse((self.state / "rec.pid").exists())
         self.assertEqual((self.state / "state").read_text(), "idle")
 
@@ -102,8 +108,9 @@ class CancelTests(unittest.TestCase):
         self.assertNotIn("clipboard", calls)
         self.assertNotIn("paste", calls)
         self.assertEqual((self.state / "state").read_text(), "idle")
-        for leftover in ("cancelled", "transcribe.pid", "text", "rec.wav", "rec.pid"):
+        for leftover in ("cancelled", "transcribe.pid", "text", "rec.pid"):
             self.assertFalse((self.state / leftover).exists(), leftover)
+        self.assertEqual(self.recordings(), [])
         # The transcription was stopped, not left to finish.
         self.assertNotIn(b"transcribe.py", subprocess.run(["pgrep", "-af", str(self.root)],
                                                           capture_output=True).stdout)
@@ -158,6 +165,46 @@ class CancelTests(unittest.TestCase):
         self.assertIn("clipboard", calls)
         self.assertIn("paste", calls)
         self.assertNotIn("cancel.oga", calls)
+        self.assertEqual(self.recordings(), [])
+
+    def test_a_failed_transcription_keeps_the_recording_and_the_reason(self):
+        for name in ("release", "fail"):
+            (self.root / name).touch()
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak(), 1)
+        note, clip = self.recordings()
+        self.assertEqual(clip, note.replace(".txt", ".wav"))
+        self.assertEqual((self.clips / clip).stat().st_size, 40000)
+        self.assertEqual((self.clips / clip).stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.clips / note).read_text(), "openai: HTTP 500; offline\n")
+        self.assertEqual((self.state / "clip").read_text().strip() + ".wav", clip)
+        self.assertIn("your recording is saved", self.calls())
+        self.assertNotIn("paste", self.calls())
+        self.assertEqual((self.state / "state").read_text(), "idle")
+
+    def test_keeps_every_recording_when_asked_to(self):
+        self.write_config('{\n  "keep_recordings": "all"\n}\n')
+        (self.root / "release").touch()
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.recordings(), [(self.state / "clip").read_text().strip() + ".wav"])
+
+    def test_a_recording_cut_off_by_a_crash_is_recovered(self):
+        self.clips.mkdir(parents=True)
+        for action in ("recover", None):
+            (self.clips / "current.wav").write_bytes(b"x" * 40000)
+            self.assertEqual(self.speak(*([action] if action else [])), 0)
+            self.assertIn("interrupted recording was saved", self.calls())
+        self.assertEqual(self.speak("cancel"), 0)
+        self.assertEqual(sum(name.endswith(".wav") for name in self.recordings()), 2)
+        self.assertEqual(sum(name.endswith(".txt") for name in self.recordings()), 2)
+
+    def test_recover_leaves_a_running_recording_alone(self):
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak("recover"), 0)
+        self.assertEqual(self.recordings(), ["current.wav"])
+        self.assertEqual((self.state / "state").read_text(), "recording")
+        self.assertEqual(self.speak("cancel"), 0)
 
 
 if __name__ == "__main__":

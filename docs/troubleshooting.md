@@ -3,6 +3,7 @@
 [← Speak](../README.md)
 
 - **Nothing pastes:** see `~/.local/share/speak/last-run.log`. The text is on the clipboard either way.
+- **"Not transcribed, but your recording is saved":** every engine failed. Open Speak → *Try again*, or run `speak retry`.
 - **Local model fails:** see `~/.local/share/speak/local.log`;
   from a source checkout, `./install.sh --cpu` avoids the GPU.
 - **"Nothing heard":** the default microphone delivered silence.

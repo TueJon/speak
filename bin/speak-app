@@ -433,6 +433,10 @@ class Window(Adw.ApplicationWindow):
         self.add_action(welcome)
         view = Adw.ToolbarView(content=self.toasts)
         view.add_top_bar(header)
+        self.banner = Adw.Banner(button_label="Show")
+        self.banner.connect("button-clicked", lambda *_: self.stack.set_visible_child_name("settings"))
+        view.add_top_bar(self.banner)
+        self.problems_stamp = None
         self.toasts.set_child(self.stack)
         self.set_content(view)
         self.state = self.history_stamp = None
@@ -446,6 +450,7 @@ class Window(Adw.ApplicationWindow):
             self.stack.add_titled_with_icon(page, name, title, icon)
         self.stack.connect("notify::visible-child-name",
                            lambda stack, _: stack.get_visible_child_name() == "usage" and self.show_usage())
+        launch("recover")
         self.refresh()
         GLib.timeout_add(250, self.refresh)
         config = core.read_config()
@@ -485,7 +490,14 @@ class Window(Adw.ApplicationWindow):
         clear = self.button("Clear", self.clear_history, "flat")
         self.history.set_header_suffix(clear)
         self.rows = []
-        return self.column(self.record, self.discard, self.status, self.history)
+        self.failed = Adw.PreferencesGroup(title="Not transcribed yet", description=(
+            "Every engine failed for these recordings. They are safe on this PC."), visible=False)
+        self.retry_all = self.button("Try all again", lambda *_: self.transcribe_again(None), "flat")
+        self.failed.set_header_suffix(self.retry_all)
+        self.failed_rows = []
+        self.busy = set()     # recordings being transcribed again; None stands for all that failed
+        self.player = None
+        return self.column(self.record, self.discard, self.status, self.failed, self.history)
 
     def clear_history(self, *_):
         core.history_path().unlink(missing_ok=True)
@@ -493,6 +505,79 @@ class Window(Adw.ApplicationWindow):
     def copy(self, text):
         self.get_clipboard().set(text)
         self.toasts.add_toast(Adw.Toast(title="Copied", timeout=1))
+
+    def icon_button(self, icon, tooltip, handler, *args):
+        button = Gtk.Button(icon_name=icon, tooltip_text=tooltip, valign=Gtk.Align.CENTER)
+        button.add_css_class("flat")
+        button.connect("clicked", lambda *_: handler(*args))
+        return button
+
+    def play_recording(self, clip):
+        """Play it; a second click stops it."""
+        playing, self.player = self.player, None
+        if playing and playing[1].poll() is None:
+            playing[1].terminate()
+            if playing[0] == clip:
+                return
+        if path := core.clip_path(clip):
+            self.player = (clip, subprocess.Popen(["paplay", str(path)], stderr=subprocess.DEVNULL))
+
+    def transcribe_again(self, clip):
+        self.busy.add(clip)
+        self.show_failed()
+
+        def work():
+            command = [PYTHON, str(DATA / "transcribe.py"), "--retry", *([clip] if clip else [])]
+            # No stderr pipe: the retry must survive this window being closed.
+            done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True)
+            GLib.idle_add(finished, done)
+
+        def finished(done):
+            self.busy.discard(clip)
+            text = done.stdout.strip()
+            if text:
+                self.get_clipboard().set(text)
+            if done.returncode == 0:
+                self.toast("Transcribed: the text is in the history and on the clipboard")
+            else:
+                self.toast("Still not transcribed. The recording stays here.")
+            self.show_failed()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def delete_recording(self, clip):
+        dialog = Adw.AlertDialog(heading="Delete this recording?",
+                                 body="It was never transcribed. What you said in it is gone for good.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("delete", "Delete")
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.connect("response", lambda _, response: response == "delete" and core.delete_recording(clip))
+        dialog.present(self)
+
+    def show_failed(self):
+        for row in self.failed_rows:
+            self.failed.remove(row)
+        self.failed_rows = []
+        for recording in reversed([r for r in core.recordings() if r["reason"] is not None]):
+            clip, seconds = recording["clip"], round(recording["seconds"])
+            busy = clip in self.busy or None in self.busy
+            row = Adw.ActionRow(title=f"{recording['time']:%Y-%m-%d %H:%M} · {seconds // 60}:{seconds % 60:02d} min",
+                                subtitle=GLib.markup_escape_text("Transcribing…" if busy else recording["reason"]),
+                                subtitle_lines=3)
+            again = self.small_button("Try again", self.transcribe_again, clip)
+            again.set_sensitive(not busy)
+            row.add_suffix(again)
+            row.add_suffix(self.icon_button("media-playback-start-symbolic", "Play or stop",
+                                            self.play_recording, clip))
+            delete = self.icon_button("user-trash-symbolic", "Delete", self.delete_recording, clip)
+            delete.set_sensitive(not busy)
+            row.add_suffix(delete)
+            self.failed_rows.append(row)
+            self.failed.add(row)
+        self.failed.set_visible(bool(self.failed_rows))
+        self.retry_all.set_visible(len(self.failed_rows) > 1)
+        self.retry_all.set_sensitive(not self.busy)
 
     def text_row(self, text, subtitle):
         row = Adw.ActionRow(title=GLib.markup_escape_text(text), subtitle=GLib.markup_escape_text(subtitle),
@@ -511,8 +596,16 @@ class Window(Adw.ApplicationWindow):
             engine = ENGINE_NAMES.get(entry.get("engine"), entry.get("engine"))
             when = entry.get("time", "").replace("T", " ")[:16]
             length = f" · {entry['audio_seconds']:.0f} s spoken" if entry.get("audio_seconds") else ""
-            self.rows.append(self.text_row(entry.get("text", ""),
-                                           f"{when} · {engine}{length} · ready {entry.get('seconds')} s after stop"))
+            row = self.text_row(entry.get("text", ""),
+                                f"{when} · {engine}{length} · ready {entry.get('seconds')} s after stop")
+            if entry.get("failed"):
+                row.set_subtitle(row.get_subtitle() + GLib.markup_escape_text(f"\nInstead of {entry['failed']}"))
+            if core.clip_path(clip := entry.get("clip")):
+                row.add_suffix(self.icon_button("media-playback-start-symbolic", "Play or stop",
+                                                self.play_recording, clip))
+                row.add_suffix(self.icon_button("view-refresh-symbolic", "Transcribe again",
+                                                self.transcribe_again, clip))
+            self.rows.append(row)
         if not self.rows:
             self.rows.append(Adw.ActionRow(title="Nothing dictated yet"))
         for row in self.rows:
@@ -757,7 +850,8 @@ class Window(Adw.ApplicationWindow):
 
         engines = Adw.PreferencesGroup(
             title="Engine", description="If your choice fails, the other cloud engines with a key follow in this "
-                                        "order, then this PC. Clips over 10 minutes stay on this PC.")
+                                        "order, then this PC. If all of them fail, the recording is kept.")
+        problems = core.read_problems()
         first = None
         current = config.get("backend", "local")
         for backend, subtitle in BACKENDS:
@@ -769,6 +863,14 @@ class Window(Adw.ApplicationWindow):
             row = Adw.ActionRow(title=title, subtitle=subtitle if usable else "Needs an API key, see below",
                                 activatable_widget=check, sensitive=usable)
             row.add_prefix(check)
+            if usable and (problem := problems.get(backend)):
+                when = datetime.fromtimestamp(problem["time"])
+                row.set_subtitle(GLib.markup_escape_text(f"⚠ {problem['text'][:1].upper()}{problem['text'][1:]}, {when:%d %b %H:%M}"))
+                pages, name = {"credits": (core.BILLING_PAGES, "Billing"), "limit": (core.BILLING_PAGES, "Billing"),
+                               "key": (core.KEY_PAGES, "Keys"), "rate": (core.BILLING_PAGES, "Limits"),
+                               "down": (core.STATUS_PAGES, "Status")}.get(problem["kind"], (None, ""))
+                if pages:
+                    row.add_suffix(Gtk.LinkButton(label=name, uri=pages[backend], valign=Gtk.Align.CENTER))
             if backend == "local" and not core.local_model_ready():
                 row.set_subtitle("Private, works offline. The 2.4 GB model is not downloaded yet.")
                 row.add_suffix(ModelDownload(on_done=lambda: GLib.idle_add(self.build_settings)))
@@ -882,6 +984,8 @@ class Window(Adw.ApplicationWindow):
         output.add(volume)
         groups.append(output)
 
+        groups.append(self.recordings_group(config))
+
         shortcuts = Adw.PreferencesGroup(title="Shortcuts")
         keys_now = core.shortcuts()
         change = self.small_button("Change…", lambda *_: subprocess.Popen(
@@ -903,6 +1007,45 @@ class Window(Adw.ApplicationWindow):
         self.settings_groups = groups
         for group in groups:
             self.settings.append(group)
+
+    def recordings_group(self, config):
+        group = Adw.PreferencesGroup(title="Recordings", description=(
+            "A recording that could not be transcribed is kept, so nothing you said is lost. "
+            "They are stored only on this PC, readable only by you. Discard deletes at once."))
+        modes = [("failed", "Only failed ones", "Deleted as soon as the text is there"),
+                 ("all", "All", "Play or transcribe them again from the history")]
+        keep = Adw.ComboRow(title="Keep recordings", model=Gtk.StringList.new([t for _, t, _ in modes]))
+        current = core.keep_mode(config)
+        keep.set_selected([k for k, _, _ in modes].index(current))
+        keep.set_subtitle(dict((k, d) for k, _, d in modes)[current])
+
+        def mode_changed(row, _):
+            key, _, subtitle = modes[row.get_selected()]
+            row.set_subtitle(subtitle)
+            core.save_config({**core.read_config(), "keep_recordings": key})
+
+        keep.connect("notify::selected", mode_changed)
+        choices = list(core.KEEP_DAYS)
+        if core.keep_days(config) not in choices:
+            choices.insert(0, core.keep_days(config))  # set by hand in config.json
+        days = Adw.ComboRow(title="Delete them after", subtitle="Also the ones that failed",
+                            model=Gtk.StringList.new([
+                                "Never" if d == 0 else "1 day" if d == 1 else f"{d} days" for d in choices]))
+        days.set_selected(choices.index(core.keep_days(config)))
+        days.connect("notify::selected", lambda row, _: core.save_config(
+            {**core.read_config(), "keep_days": str(choices[row.get_selected()])}))
+        self.stored = Adw.ActionRow(title="Stored now")
+        self.stored.add_suffix(self.small_button("Open folder", lambda: subprocess.Popen(
+            ["xdg-open", str(core.recordings_dir())], start_new_session=True)))
+        for row in (keep, days, self.stored):
+            group.add(row)
+        self.show_stored()
+        return group
+
+    def show_stored(self):
+        kept = core.recordings()
+        minutes, size = sum(r["seconds"] for r in kept) / 60, sum(r["bytes"] for r in kept) / 1e6
+        self.stored.set_subtitle(f"{len(kept)} recordings, {minutes:.0f} min, {size:.0f} MB" if kept else "Nothing")
 
     @staticmethod
     def small_button(label, handler, *args):
@@ -1046,12 +1189,38 @@ class Window(Adw.ApplicationWindow):
             stamp = core.history_path().stat().st_mtime_ns
         except OSError:
             stamp = 0
-        if stamp != self.history_stamp:
-            self.history_stamp = stamp
+        self.show_problems()
+        try:
+            clips = core.recordings_dir().stat().st_mtime_ns
+        except OSError:
+            clips = 0
+        if (stamp, clips) != self.history_stamp:
+            self.history_stamp = (stamp, clips)
             self.show_history()
+            self.show_failed()
+            self.show_stored()
         return True
 
+    def show_problems(self):
+        """A banner for what only the user can fix; the engine rows have the details."""
+        try:
+            stamp = core.problems_path().stat().st_mtime_ns
+        except OSError:
+            stamp = 0
+        if stamp == self.problems_stamp:
+            return
+        first, self.problems_stamp = self.problems_stamp is None, stamp
+        config = core.read_config()
+        texts = [f"{core.PROVIDER_NAMES[p]}: {core.PROBLEMS[problem['kind']]}" for p, problem in
+                 core.read_problems().items() if problem["kind"] in core.NEEDS_USER and core.api_key(config, p)]
+        self.banner.set_title(GLib.markup_escape_text(" · ".join(texts)))
+        self.banner.set_revealed(bool(texts))
+        if not first:
+            self.build_settings()
+
     def on_close(self, *_):
+        if self.player and self.player[1].poll() is None:
+            self.player[1].terminate()
         if self.recorder:
             self.recorder.kill()
             (RUN / "compare.wav").unlink(missing_ok=True)

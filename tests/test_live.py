@@ -102,5 +102,16 @@ class SonioxTests(unittest.TestCase):
         self.assertEqual(seen["config"]["language_hints"], ["de", "en"])
 
 
+class LiveProblemTests(unittest.TestCase):
+    def test_an_error_frame_names_the_problem(self):
+        engine = live.Soniox("secret", None, [], "stt-rt-v6")
+        engine.fail("402 organization_balance_exhausted", 402, "organization_balance_exhausted")
+        self.assertEqual((engine.error.kind, str(engine.error)),
+                         ("credits", "no credits left (402 organization_balance_exhausted)"))
+        engine = live.OpenAI("secret", None, [], "gpt-live-transcribe")
+        engine.fail("connection closed before the end")
+        self.assertEqual((engine.error.kind, str(engine.error)), ("", "connection closed before the end"))
+
+
 if __name__ == "__main__":
     unittest.main()

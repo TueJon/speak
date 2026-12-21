@@ -19,7 +19,9 @@ class PasteTests(unittest.TestCase):
             run = root / "run/speak"
             run.mkdir(parents=True)
             # A finished recording whose recorder is gone.
-            (run / "rec.wav").write_bytes(b"audio")
+            clips = root / "state/speak/recordings"
+            clips.mkdir(parents=True)
+            (clips / "current.wav").write_bytes(b"audio")
             (run / "rec.pid").write_text("999999999\n")
             wrapper = root / "speak"
             wrapper.write_text((REPO / "bin/speak").read_text().replace("$HOME/.local/share/speak", str(app)))
@@ -36,7 +38,8 @@ class PasteTests(unittest.TestCase):
             )
             env = os.environ | {
                 "BASH_ENV": str(hooks), "SPEAK_TEST_ROOT": str(root), "XDG_RUNTIME_DIR": str(root / "run"),
-                "XDG_CONFIG_HOME": str(root / "config"), "XDG_SESSION_TYPE": "wayland",
+                "XDG_CONFIG_HOME": str(root / "config"), "XDG_STATE_HOME": str(root / "state"),
+                "XDG_SESSION_TYPE": "wayland",
                 "WAYLAND_DISPLAY": "wayland-0", "XDG_CURRENT_DESKTOP": desktop,
             }
             result = subprocess.run(["bash", str(wrapper)], env=env, capture_output=True, text=True, timeout=10)

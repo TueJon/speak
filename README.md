@@ -39,6 +39,7 @@ Open **Speak**, choose an engine and check your microphone. See the [installatio
 
 - **Live preview.** See words in the top bar as you speak with Soniox or OpenAI.
 - **Engine choice.** Dictate offline with Cohere Transcribe 2, or [choose a cloud engine](docs/engines.md) and add your API key. Supply names and technical terms in your vocabulary.
+- **Nothing gets lost.** If an engine fails, the next one takes over, down to the local model. If all fail, the recording is kept and you [try again](docs/usage.md#when-a-transcription-fails) with one click.
 - **During calls.** Speak can mute other apps already using the microphone while you dictate.
 - **After dictation.** Paste at the cursor or keep the text on the clipboard. Copy a past dictation from History and check minutes, words and estimated cost in Statistics.
 - **Compare engines.** Transcribe the same recording with several engines and compare their wording.
@@ -60,12 +61,13 @@ flowchart TD
     E -->|text ready| P
     E -.->|engine fails| F["Try remaining engines"]
     F -->|text ready| P
+    F -.->|all fail| K["Keep recording, try again later"]
     classDef action fill:#285BD4,stroke:#95BAFF,color:#FFFFFF,stroke-width:2px
     classDef engine fill:#F7F9FC,stroke:#285BD4,color:#172033,stroke-width:2px
     classDef fallback fill:#172033,stroke:#95BAFF,color:#F7F9FC,stroke-width:2px
     class R,P action
     class L,E engine
-    class F fallback
+    class F,K fallback
 ```
 
 Speak records a file while you dictate. If live transcription fails, Speak can transcribe that file after you stop. See [engines, costs and privacy](docs/engines.md) for the fallback order and what each provider receives.

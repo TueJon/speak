@@ -163,6 +163,7 @@ class WrapperHookTests(unittest.TestCase):
             env = os.environ | {
                 "BASH_ENV": str(shims), "SPEAK_TEST_ROOT": str(root),
                 "SPEAK_TEST_PYTHON": sys.executable, "XDG_RUNTIME_DIR": str(root / "run"),
+                "XDG_STATE_HOME": str(root / "state"),
                 "XDG_CONFIG_HOME": str(root / "config"),
             }
             subprocess.run(["bash", str(wrapper)], env=env, check=True, timeout=10)

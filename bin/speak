@@ -3,6 +3,7 @@
 # transcribe, and paste at the cursor (Wayland or X11).
 #   speak          toggle dictation (bind this to a shortcut)
 #   speak cancel   throw the recording away, or stop a running transcription
+#   speak retry    transcribe the recordings that failed again
 #   speak app      open the window
 #   speak update   install the latest release (or `git pull` a checkout install)
 #   speak version  print the installed version
@@ -30,7 +31,8 @@ update() {
 }
 
 case "${1:-}" in
-    ""|cancel) ;;
+    ""|cancel|recover) ;;   # recover: keep a recording that a crash or a reboot cut off
+    retry) shift; exec "$VENV_PY" "$TR_SCRIPT" --retry "$@" ;;
     app) exec "$HOME/.local/bin/speak-app" ;;
     version|--version) printf 'speak %s\n' "$(cat "$SPEAK_HOME/VERSION" 2>/dev/null || echo unknown)"; exit 0 ;;
     update) shift; update "$@" ;;
@@ -49,7 +51,11 @@ if [[ ! -O "$RUNDIR" || -L "$RUNDIR" ]]; then
     exit 1
 fi
 chmod 700 "$RUNDIR"
-WAV="$RUNDIR/rec.wav"
+# On disk, not in the runtime directory: a crash, a logout or a reboot must not take the recording along.
+CLIPS="${XDG_STATE_HOME:-$HOME/.local/state}/speak/recordings"
+mkdir -p "$CLIPS" 2>/dev/null || CLIPS="$RUNDIR"
+WAV="$CLIPS/current.wav"
+CLIP="$RUNDIR/clip"              # the name this recording gets if it is kept; the history refers to it
 PIDFILE="$RUNDIR/rec.pid"
 LOCK="$RUNDIR/state.lock"
 STATE="$RUNDIR/state"          # one word, read by speak-indicator
@@ -109,6 +115,24 @@ run_hooks() {
     done
 }
 
+# Keep the recording: `keep_clip` as a transcribed one, `keep_clip REASON` as one to transcribe later.
+# A rename, so it needs neither Python nor free disk space.
+keep_clip() {
+    local name
+    name="$(cat "$CLIP" 2>/dev/null)" || name=
+    [[ "$name" =~ ^[0-9T_-]+$ && ! -e "$CLIPS/$name.wav" ]] ||
+        name="$(date -r "$WAV" +%Y-%m-%dT%H-%M-%S)_$$"
+    mv -f "$WAV" "$CLIPS/$name.wav" || return 1
+    if [[ $# -gt 0 ]]; then printf '%s\n' "$1" > "$CLIPS/$name.txt" || true; fi
+}
+# Whatever an earlier run left behind (crash, reboot, killed script). False if there was nothing.
+recover_clip() {
+    local bytes
+    bytes="$(stat -c %s "$WAV" 2>/dev/null)" || return 1
+    if (( bytes < 32000 )); then rm -f "$WAV"; return 1; fi   # under a second
+    keep_clip "Interrupted before it was transcribed"
+}
+
 # Our own transcribe.py or live.py, not a reused PID.
 speak_process() {
     [[ "$1" =~ ^[1-9][0-9]*$ && -O "/proc/$1" ]] &&
@@ -137,6 +161,7 @@ recorder_running() {
 # spawn below therefore closes fd 9 explicitly with `9>&-`.
 exec 9>"$LOCK"
 if ! flock -n 9; then
+    [[ "${1:-}" != recover ]] || exit 0
     # Accept a stop press while the first press is launching ffmpeg.
     if [[ "$(cat "$STATE" 2>/dev/null)" != starting ]] || ! flock -w 2 9; then
         # Cancel while the clip is transcribed: the stop press holding the lock
@@ -154,6 +179,12 @@ if ! flock -n 9; then
 fi
 
 if [[ "${1:-}" == cancel && ! -f "$PIDFILE" ]]; then exit 0; fi
+if [[ "${1:-}" == recover ]]; then
+    if [[ ! -f "$PIDFILE" ]] && recover_clip; then
+        notify "An interrupted recording was saved. Open Speak to transcribe it." 15000
+    fi
+    exit 0
+fi
 if [ -f "$PIDFILE" ]; then
     # ---------- STOP: finalize, transcribe, paste ----------
     # Clear the indicator on every exit path from here (success,
@@ -210,7 +241,8 @@ if [ -f "$PIDFILE" ]; then
         if [[ -e "$CANCELLED" ]]; then stop_live; rm -f "$WAV"; exit 0; fi
         if ! speak_process "$live_pid" && [[ -f "$LIVE_OUT" ]]; then
             text="$(cat "$LIVE_OUT")"
-            live=true
+            # No text from the stream: let the file engines have a listen before calling it silence.
+            if [[ -n "$text" ]]; then live=true; fi
         fi
     fi
     stop_live
@@ -223,12 +255,21 @@ if [ -f "$PIDFILE" ]; then
         rm -f "$RUNDIR/text"
         if [[ -e "$CANCELLED" ]]; then rm -f "$WAV"; exit 0; fi
         if (( status != 0 )); then
-            rm -f "$WAV"
-            notify "Transcription failed — see $LOG"
+            reason="$(tail -n 1 "$LOG" 2>/dev/null)" || reason=
+            reason="${reason#speak: }"
+            if keep_clip "${reason:-The transcription stopped (status $status)}"; then
+                notify "Not transcribed, but your recording is saved. Open Speak to try again. ${reason:0:200}" 15000
+            else
+                notify "Not transcribed. Your recording is $WAV: copy it before you dictate again. See $LOG" 15000
+            fi
             exit 1
         fi
     fi
-    rm -f "$WAV"   # don't leave captured audio sitting in tmpfs
+    # The text exists. The recording goes, unless Settings → Recordings keeps all of them.
+    if [[ -n "$text" ]] && grep -q '"keep_recordings": "all"' "$CONFIG" 2>/dev/null; then
+        keep_clip || true
+    fi
+    rm -f "$WAV"
     if [ -z "$text" ]; then notify "Nothing heard. Check the microphone."; exit 0; fi
 
     # Put the text on BOTH the clipboard and the primary selection so one
@@ -278,7 +319,9 @@ if [ -f "$PIDFILE" ]; then
 else
     # ---------- START: begin recording ----------
     state_set starting
+    if recover_clip; then notify "An interrupted recording was saved. Open Speak to transcribe it." 15000; fi
     rm -f "$WAV"
+    date +%Y-%m-%dT%H-%M-%S > "$CLIP"
     run_hooks start dictate
     # NO setsid: under job control `setsid` may fork, so $! would capture
     # the short-lived setsid PID instead of ffmpeg's and the recorder

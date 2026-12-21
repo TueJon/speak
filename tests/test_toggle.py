@@ -56,6 +56,7 @@ class ToggleTests(unittest.TestCase):
             env = os.environ | {
                 "BASH_ENV": str(hooks), "SPEAK_TEST_ROOT": str(root),
                 "SPEAK_TEST_PYTHON": sys.executable, "XDG_RUNTIME_DIR": str(runtime),
+                "XDG_STATE_HOME": str(root / "state"),
             }
 
             def wait_for(path):
@@ -77,7 +78,7 @@ class ToggleTests(unittest.TestCase):
                 self.assertEqual(start.wait(timeout=4), 0)
                 self.assertEqual(stop.wait(timeout=9), 0)
                 self.assertFalse((state / "rec.pid").exists())
-                self.assertFalse((state / "rec.wav").exists())
+                self.assertEqual(list((root / "state/speak/recordings").iterdir()), [])
                 self.assertEqual((state / "state").read_text(), "idle")
                 # An init that delays reaping can leave the process as a zombie.
                 cmdline = Path(f"/proc/{pid}/cmdline")
