@@ -388,10 +388,6 @@ class Window(Adw.ApplicationWindow):
         if counted:
             rate = sum(e["words"] for e in counted) / (sum(e["audio_seconds"] for e in counted) / 60)
             row("Speaking rate", f"{rate:.0f} words/min")
-            saved = words / 40 - minutes
-            if saved > 0:
-                row("Time saved", f"{saved / 60:.1f} h" if saved >= 90 else f"{saved:.0f} min",
-                    "Compared with typing the same words at 40 words per minute")
         if chosen:
             live = sum(1 for e in chosen if e.get("mode") == "live")
             row("Live transcription", f"{100 * live / len(chosen):.0f} %", f"{live} of {len(chosen)} dictations")
