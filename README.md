@@ -40,6 +40,25 @@ or in Settings → Keyboard; the top-bar menu and the window show the current on
 "Paste automatically" in the top-bar menu or in Settings turns the paste off; the
 text then only goes to the clipboard.
 
+## Plugins
+
+Every executable in `~/.config/whisper-dictate/hooks.d/` runs as `<plugin> start dictate` right
+before the microphone opens and `<plugin> stop dictate` right after it closes (`talk` for
+Workbench talk). Plugins run in name order, get 3 seconds each, and a failing one is only
+logged to `$XDG_RUNTIME_DIR/whisper-dictate/hooks.log`.
+
+Bundled plugins are installed to `~/.local/share/whisper-dictate/hooks/`:
+
+| Plugin | What it does |
+|---|---|
+| `mute-discord` | Mutes Discord's microphone while you dictate: the voice channel hears nothing, you still hear it. Only Discord's own audio stream is muted, so Discord's mute icon stays as it is, and a mute you set yourself is kept. Works for Discord, Vesktop, WebCord and Legcord, not for Discord in a browser. |
+
+```bash
+mkdir -p ~/.config/whisper-dictate/hooks.d
+ln -s ~/.local/share/whisper-dictate/hooks/mute-discord ~/.config/whisper-dictate/hooks.d/   # on
+rm ~/.config/whisper-dictate/hooks.d/mute-discord                                            # off
+```
+
 ## Cloud engines
 
 ```bash

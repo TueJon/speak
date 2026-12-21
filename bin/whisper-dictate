@@ -47,6 +47,19 @@ play() {
 # indicator. Atomic rename so the poller never reads a partial file.
 state_set() { printf '%s' "$1" > "$STATE.tmp" 2>/dev/null && mv -f "$STATE.tmp" "$STATE" 2>/dev/null || true; }
 
+# Plugins: every executable in hooks.d runs as `<hook> start|stop dictate|talk`
+# right before the microphone opens and right after it closes, e.g. to mute a
+# call. Each gets 3 s; a failing hook is logged and never blocks dictation.
+HOOK_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/whisper-dictate/hooks.d"
+run_hooks() {
+    local hook
+    for hook in "$HOOK_DIR"/*; do
+        [[ -f "$hook" && -x "$hook" ]] || continue
+        timeout 3 "$hook" "$@" </dev/null >>"$RUNDIR/hooks.log" 2>&1 8>&- 9>&- ||
+            printf '%s: %s %s failed\n' "$(date +%T)" "${hook##*/}" "$*" >>"$RUNDIR/hooks.log"
+    done
+}
+
 # A stale PID or a zombie must not keep stop waiting or receive a signal.
 recorder_running() {
     local pid="$1"
@@ -77,6 +90,7 @@ if [[ "${1:-}" == talk ]]; then
     # A desktop session has no nvm on PATH, but wb-voice needs codex and uv.
     codex="$(command -v codex || ls -t "$HOME"/.nvm/versions/node/*/bin/codex 2>/dev/null | head -1)"
     export PATH="$HOME/.local/bin:$PATH${codex:+:$(dirname "$codex")}"
+    run_hooks start talk
     (
         "$WB_VOICE" ${WD_WB_VOICE_ARGS:-} </dev/null >"$RUNDIR/talk.log" 2>&1 8>&- &
         child=$!
@@ -84,6 +98,7 @@ if [[ "${1:-}" == talk ]]; then
         exec 8>&-
         wait "$child" && status=0 || status=$?
         rm -f "$TALK_PID"
+        run_hooks stop talk
         if (( status == 0 )); then notify "Workbench talk ended. $(grep -o 'about \$[0-9.]*' "$RUNDIR/talk.log" | tail -1)"
         else notify "Workbench talk failed. See the Talk page in the app." 6000; fi
     ) </dev/null >/dev/null 2>&1 &
@@ -138,6 +153,7 @@ if [ -f "$PIDFILE" ]; then
             kill -KILL "$_p" 2>/dev/null || true
         fi
     done
+    run_hooks stop dictate
 
     if [[ "${1:-}" == cancel ]]; then rm -f "$WAV"; notify "Dictation discarded."; exit 0; fi
     if [ ! -s "$WAV" ]; then
@@ -191,6 +207,7 @@ else
     if talk_running; then notify "End the Workbench talk first."; exit 0; fi
     state_set starting
     rm -f "$WAV"
+    run_hooks start dictate
     # NO setsid: under job control `setsid` may fork, so $! would capture
     # the short-lived setsid PID instead of ffmpeg's and the recorder
     # could never be stopped. A GNOME-spawned script has no controlling
@@ -218,6 +235,7 @@ else
     fi
     wait "$rec_pid" 2>/dev/null || true
     rm -f "$WAV"
+    run_hooks stop dictate
     state_set idle
     notify "Recorder failed to start."
 fi

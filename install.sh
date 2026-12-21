@@ -49,6 +49,12 @@ install_scripts() {
     install_script "$REPO_DIR/bin/whisper-dictate" "$BIN_DIR/whisper-dictate"
     install_script "$REPO_DIR/bin/whisper-dictate-indicator" "$BIN_DIR/whisper-dictate-indicator"
     install_script "$REPO_DIR/bin/whisper-dictate-app" "$BIN_DIR/whisper-dictate-app"
+    # Bundled plugins; each is switched on by a link in ~/.config/whisper-dictate/hooks.d.
+    mkdir -p "$WD_HOME/hooks"
+    local hook
+    for hook in "$REPO_DIR"/hooks/*; do
+        if [[ -f "$hook" ]]; then install_script "$hook" "$WD_HOME/hooks/${hook##*/}"; fi
+    done
     local apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     mkdir -p "$apps"
     cat > "$apps/at.jonastuechler.WhisperDictate.desktop" <<EOF
