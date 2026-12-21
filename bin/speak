@@ -2,7 +2,7 @@
 # Toggle voice dictation: 1st press = start recording, 2nd press = stop,
 # transcribe, and paste at the cursor (Wayland or X11).
 #   speak          toggle dictation (bind this to a shortcut)
-#   speak cancel   stop recording and throw the clip away
+#   speak cancel   throw the recording away, or stop a running transcription
 #   speak talk     start or end a spoken Workbench conversation
 #   speak app      open the window
 set -euo pipefail
@@ -35,6 +35,8 @@ WAV="$RUNDIR/rec.wav"
 PIDFILE="$RUNDIR/rec.pid"
 LOCK="$RUNDIR/state.lock"
 STATE="$RUNDIR/state"          # one word, read by speak-indicator
+CANCELLED="$RUNDIR/cancelled"  # set by a cancel press while the clip is being transcribed
+TR_PID="$RUNDIR/transcribe.pid"
 
 SND="/usr/share/sounds/freedesktop/stereo"
 notify() { notify-send -a "Speak" -t "${2:-3000}" "🎙 Speak" "$1" >/dev/null 2>&1 || true; }
@@ -43,6 +45,11 @@ play() {
     if [[ -f "$1" ]]; then
         paplay "$1" >/dev/null 2>&1 9>&- &
     fi
+}
+# Two falling notes; the start bell rises, so the ear tells them apart.
+cancelled() {
+    play "$SPEAK_HOME/sounds/cancel.oga"
+    notify "Dictation discarded."
 }
 # Publish UI state (idle|recording|transcribing) for the top-bar
 # indicator. Atomic rename so the poller never reads a partial file.
@@ -122,6 +129,18 @@ exec 9>"$LOCK"
 if ! flock -n 9; then
     # Accept a stop press while the first press is launching ffmpeg.
     if [[ "$(cat "$STATE" 2>/dev/null)" != starting ]] || ! flock -w 2 9; then
+        # Cancel while the clip is transcribed: the stop press holding the lock
+        # skips the upload if it has not started yet, and never pastes.
+        if [[ "${1:-}" == cancel && "$(cat "$STATE" 2>/dev/null)" == transcribing ]]; then
+            : > "$CANCELLED"
+            pid="$(cat "$TR_PID" 2>/dev/null)" || pid=
+            if [[ "$pid" =~ ^[1-9][0-9]*$ && -O "/proc/$pid" ]] &&
+                tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "$TR_SCRIPT"; then
+                kill -TERM "$pid" 2>/dev/null || true
+            fi
+            cancelled
+            exit 0
+        fi
         notify "Busy — still transcribing the previous clip."
         exit 0
     fi
@@ -132,12 +151,17 @@ if [ -f "$PIDFILE" ]; then
     # ---------- STOP: finalize, transcribe, paste ----------
     # Clear the indicator on every exit path from here (success,
     # "nothing recognized", failure, paste-fail, ^C).
-    trap 'state_set idle' EXIT
+    trap 'state_set idle; rm -f "$CANCELLED" "$TR_PID"' EXIT
     # Instant feedback the moment the stop press registers — BEFORE the
     # (up to ~1s) recorder shutdown and the slow transcription below — so
     # pressing stop never feels like "nothing happened".
-    state_set transcribing
-    play "$SND/window-attention.oga"
+    rm -f "$CANCELLED"
+    if [[ "${1:-}" == cancel ]]; then
+        cancelled
+    else
+        state_set transcribing
+        play "$SND/window-attention.oga"
+    fi
     rec_pid="$(cat "$PIDFILE")"; rm -f "$PIDFILE"
     # Stop the recorder, escalating so it can never become a runaway:
     # SIGINT -> ffmpeg writes a clean WAV trailer; then TERM, then KILL.
@@ -161,18 +185,24 @@ if [ -f "$PIDFILE" ]; then
     done
     run_hooks stop dictate
 
-    if [[ "${1:-}" == cancel ]]; then rm -f "$WAV"; notify "Dictation discarded."; exit 0; fi
+    if [[ "${1:-}" == cancel || -e "$CANCELLED" ]]; then rm -f "$WAV"; exit 0; fi
     if [ ! -s "$WAV" ]; then
         notify "No audio captured (recorder didn't start?) — try again."
         exit 0
     fi
 
-    if ! text="$(SPEAK_DESKTOP=1 "$VENV_PY" "$TR_SCRIPT" "$WAV" 2>"$LOG")"; then
-        rm -f "$WAV"
+    # In the background, so a cancel press can stop it.
+    SPEAK_DESKTOP=1 "$VENV_PY" "$TR_SCRIPT" "$WAV" >"$RUNDIR/text" 2>"$LOG" &
+    printf '%s\n' "$!" > "$TR_PID"
+    wait "$!" && status=0 || status=$?
+    rm -f "$WAV"   # don't leave captured audio sitting in tmpfs
+    text="$(cat "$RUNDIR/text" 2>/dev/null)" || text=
+    rm -f "$RUNDIR/text"
+    if [[ -e "$CANCELLED" ]]; then exit 0; fi
+    if (( status != 0 )); then
         notify "Transcription failed — see $LOG"
         exit 1
     fi
-    rm -f "$WAV"   # don't leave captured audio sitting in tmpfs
     if [ -z "$text" ]; then notify "Nothing heard. Check the microphone."; exit 0; fi
 
     # Put the text on BOTH the clipboard and the primary selection so one

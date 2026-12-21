@@ -259,8 +259,10 @@ class Window(Adw.ApplicationWindow):
             self.record.set_label({"recording": "Stop and copy", "transcribing": "Transcribing…"}.get(
                 state, "Start dictation"))
             self.record.set_sensitive(state != "transcribing" and not talking)
-            self.discard.set_visible(recording)
-            self.status.set_label("Listening…" if recording else
+            self.discard.set_visible(state in ("recording", "transcribing"))
+            cancel = self.keys.get("cancel")
+            self.status.set_label(f"Listening… {cancel} discards it." if recording and cancel else
+                                  "Listening…" if recording else
                                   f"Press {self.keys.get('dictate') or 'your shortcut'} in any app: the text " +
                                   ("lands at your cursor." if paste else "goes to your clipboard."))
             if hasattr(self, "talk"):
