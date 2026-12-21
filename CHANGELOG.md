@@ -1,8 +1,14 @@
 # Changelog
 
+## 1.0.3 (2026-12-21)
+
+- New icon, **Cadence Night**: three voice bars whose final beat is a glowing text cursor. The top bar uses a matching
+  symbolic icon.
+- An animated hero at the top of the README: shortcut, live waveform, words appearing at the cursor, pasted.
+
 ## 1.0.2 (2026-12-21)
 
-- New icon: a speech bubble holding a line of text that ends in a text cursor.
+- New icon (replaced in 1.0.3).
 - The README is a short visual overview with a diagram; the details moved to guides in `docs/`, and a brand guide is in
   `docs/brand/`. Discard and privacy texts now say plainly that live audio reaches the provider while you speak.
 

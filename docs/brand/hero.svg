@@ -1,0 +1,314 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="880" height="320" viewBox="0 0 880 320"
+     role="img" aria-labelledby="title description">
+  <title id="title">Speak — Your voice, at your cursor.</title>
+  <desc id="description">
+    Press Ctrl Alt Space to start dictation. A live waveform
+    responds as the words See you at ten appear. Press the
+    shortcut again to paste the completed sentence.
+  </desc>
+
+  <defs>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#1D2A44"/>
+      <stop offset="1" stop-color="#172033"/>
+    </linearGradient>
+
+    <linearGradient id="key" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#354664"/>
+      <stop offset="1" stop-color="#293A57"/>
+    </linearGradient>
+
+    <style>
+      text {
+        font-family: system-ui, -apple-system, "Segoe UI",
+                     sans-serif;
+        fill: #F7F9FC;
+      }
+
+      .keys text {
+        font-family: ui-monospace, "DejaVu Sans Mono",
+                     monospace;
+        font-size: 17px;
+        font-weight: 600;
+        text-anchor: middle;
+      }
+
+      .keys {
+        animation: press 7.2s ease-in-out infinite;
+      }
+
+      .key-light {
+        animation: key-light 7.2s ease-in-out infinite;
+      }
+
+      @keyframes press {
+        0%, 6%, 13%, 67%, 74%, 100% {
+          transform: translateY(0);
+        }
+        9%, 10%, 70%, 71% {
+          transform: translateY(5px);
+        }
+      }
+
+      @keyframes key-light {
+        0%, 6%, 15%, 67%, 76%, 100% { opacity: 0; }
+        9%, 11%, 70%, 72% { opacity: 1; }
+      }
+
+      .idle {
+        animation: idle 7.2s ease infinite;
+      }
+
+      @keyframes idle {
+        0%, 7%, 98%, 100% { opacity: 1; }
+        12%, 94% { opacity: 0; }
+      }
+
+      .live {
+        animation: live 7.2s ease infinite;
+      }
+
+      @keyframes live {
+        0%, 9%, 72%, 100% { opacity: 0; }
+        14%, 67% { opacity: 1; }
+      }
+
+      .wave {
+        animation: wave 7.2s ease-in-out infinite;
+        transform-origin: 590px 96px;
+      }
+
+      @keyframes wave {
+        0%, 9%, 73%, 100% {
+          opacity: .35;
+          transform: scaleY(.13);
+        }
+        16%, 64% {
+          opacity: 1;
+          transform: scaleY(1);
+        }
+      }
+
+      .bar {
+        transform-origin: 0 96px;
+        animation: sound .82s ease-in-out infinite alternate;
+      }
+
+      @keyframes sound {
+        0%   { transform: scaleY(.35); }
+        30%  { transform: scaleY(.85); }
+        55%  { transform: scaleY(.49); }
+        80%  { transform: scaleY(1); }
+        100% { transform: scaleY(.68); }
+      }
+
+      .b { animation-delay: -.37s; animation-duration: .69s; }
+      .c { animation-delay: -.73s; animation-duration: .93s; }
+      .d { animation-delay: -.19s; animation-duration: .77s; }
+      .e { animation-delay: -.58s; animation-duration: 1.07s; }
+
+      .preview {
+        animation: preview 7.2s ease infinite;
+      }
+
+      @keyframes preview {
+        0%, 9%, 73%, 100% { opacity: 0; }
+        15%, 68% { opacity: 1; }
+      }
+
+      .sentence {
+        font-size: 32px;
+        font-weight: 500;
+        letter-spacing: -.5px;
+      }
+
+      .word {
+        opacity: 0;
+        animation-duration: 7.2s;
+        animation-timing-function: ease-out;
+        animation-iteration-count: infinite;
+      }
+
+      .w1 { animation-name: first; }
+      .w2 { animation-name: second; }
+      .w3 { animation-name: third; }
+      .w4 { animation-name: fourth; }
+
+      @keyframes first {
+        0%, 21% { opacity: 0; transform: translateY(4px); }
+        24%, 93% { opacity: 1; transform: translateY(0); }
+        98%, 100% { opacity: 0; }
+      }
+
+      @keyframes second {
+        0%, 33% { opacity: 0; transform: translateY(4px); }
+        36%, 93% { opacity: 1; transform: translateY(0); }
+        98%, 100% { opacity: 0; }
+      }
+
+      @keyframes third {
+        0%, 44% { opacity: 0; transform: translateY(4px); }
+        47%, 93% { opacity: 1; transform: translateY(0); }
+        98%, 100% { opacity: 0; }
+      }
+
+      @keyframes fourth {
+        0%, 55% { opacity: 0; transform: translateY(4px); }
+        58%, 93% { opacity: 1; transform: translateY(0); }
+        98%, 100% { opacity: 0; }
+      }
+
+      .cursor-position {
+        animation: position 7.2s steps(1,end) infinite;
+      }
+
+      @keyframes position {
+        0%   { transform: translateX(0); }
+        22%  { transform: translateX(56px); }
+        34%  { transform: translateX(121px); }
+        45%  { transform: translateX(160px); }
+        56%  { transform: translateX(229px); }
+        98%  { transform: translateX(0); }
+      }
+
+      .cursor {
+        animation: blink 1.05s steps(1,end) infinite;
+      }
+
+      @keyframes blink {
+        0%, 100% { opacity: 1; }
+        55% { opacity: .12; }
+      }
+
+      .done {
+        opacity: 0;
+        animation: done 7.2s ease infinite;
+      }
+
+      @keyframes done {
+        0%, 72%, 98%, 100% { opacity: 0; }
+        77%, 93% { opacity: 1; }
+      }
+
+      .tick {
+        stroke-dasharray: 26;
+        stroke-dashoffset: 26;
+        animation: check 7.2s ease-out infinite;
+      }
+
+      @keyframes check {
+        0%, 74% { stroke-dashoffset: 26; }
+        81%, 100% { stroke-dashoffset: 0; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        * { animation: none !important; }
+        .word, .done { opacity: 1; }
+        .idle, .live, .preview, .key-light { opacity: 0; }
+        .wave { opacity: .8; }
+        .cursor-position { transform: translateX(229px); }
+        .tick { stroke-dashoffset: 0; }
+      }
+    </style>
+  </defs>
+
+  <!-- Self-contained surface -->
+  <rect x="1" y="1" width="878" height="318" rx="24"
+        fill="url(#card)" stroke="#354664" stroke-width="2"/>
+
+  <!-- Shortcut key shadows -->
+  <g fill="#10192B">
+    <rect x="72" y="73" width="82" height="56" rx="12"/>
+    <rect x="164" y="73" width="72" height="56" rx="12"/>
+    <rect x="246" y="73" width="130" height="56" rx="12"/>
+  </g>
+
+  <!-- Shortcut key faces -->
+  <g class="keys">
+    <g fill="url(#key)" stroke="#506486" stroke-width="1.5">
+      <rect x="72" y="67" width="82" height="56" rx="12"/>
+      <rect x="164" y="67" width="72" height="56" rx="12"/>
+      <rect x="246" y="67" width="130" height="56" rx="12"/>
+    </g>
+
+    <g class="key-light" fill="#285BD4"
+       stroke="#95BAFF" stroke-width="1.5" opacity="0">
+      <rect x="72" y="67" width="82" height="56" rx="12"/>
+      <rect x="164" y="67" width="72" height="56" rx="12"/>
+      <rect x="246" y="67" width="130" height="56" rx="12"/>
+    </g>
+
+    <text x="113" y="101">Ctrl</text>
+    <text x="200" y="101">Alt</text>
+    <text x="311" y="101">Space</text>
+  </g>
+
+  <!-- Quiet directional cue -->
+  <path d="M410 96H442M433 87L442 96L433 105"
+        fill="none" stroke="#95BAFF" stroke-opacity=".55"
+        stroke-width="2.5" stroke-linecap="round"
+        stroke-linejoin="round"/>
+
+  <!-- Live audio -->
+  <g class="wave" fill="#95BAFF">
+    <rect class="bar c" x="482" y="85" width="8" height="22" rx="4"/>
+    <rect class="bar a" x="498" y="76" width="8" height="40" rx="4"/>
+    <rect class="bar d" x="514" y="65" width="8" height="62" rx="4"/>
+    <rect class="bar b" x="530" y="78" width="8" height="36" rx="4"/>
+    <rect class="bar e" x="546" y="70" width="8" height="52" rx="4"/>
+    <rect class="bar c" x="562" y="58" width="8" height="76" rx="4"/>
+    <rect class="bar b" x="578" y="72" width="8" height="48" rx="4"/>
+    <rect class="bar d" x="594" y="80" width="8" height="32" rx="4"/>
+    <rect class="bar a" x="610" y="63" width="8" height="66" rx="4"/>
+    <rect class="bar e" x="626" y="74" width="8" height="44" rx="4"/>
+    <rect class="bar c" x="642" y="68" width="8" height="56" rx="4"/>
+    <rect class="bar b" x="658" y="79" width="8" height="34" rx="4"/>
+    <rect class="bar d" x="674" y="85" width="8" height="22" rx="4"/>
+  </g>
+
+  <!-- Status -->
+  <g font-size="15" font-weight="500" text-anchor="middle">
+    <text class="idle" x="758" y="101"
+          style="fill:#95BAFF">Ready</text>
+    <text class="live" x="758" y="101"
+          style="fill:#95BAFF" opacity="0">Listening</text>
+    <text class="done" x="758" y="101"
+          style="fill:#95BAFF">Pasted</text>
+  </g>
+
+  <!-- Text field -->
+  <rect x="64" y="168" width="752" height="96" rx="16"
+        fill="#10192B" stroke="#354664" stroke-width="1.5"/>
+
+  <rect class="preview" x="64" y="168"
+        width="752" height="96" rx="16"
+        fill="none" stroke="#95BAFF" stroke-width="1.5"
+        opacity="0"/>
+
+  <!-- Explicit word widths keep the cursor aligned across fonts -->
+  <g class="sentence">
+    <text class="word w1" x="96" y="227"
+          textLength="52" lengthAdjust="spacingAndGlyphs">See</text>
+    <text class="word w2" x="158" y="227"
+          textLength="55" lengthAdjust="spacingAndGlyphs">you</text>
+    <text class="word w3" x="223" y="227"
+          textLength="29" lengthAdjust="spacingAndGlyphs">at</text>
+    <text class="word w4" x="262" y="227"
+          textLength="59" lengthAdjust="spacingAndGlyphs">ten.</text>
+  </g>
+
+  <!-- Insertion point -->
+  <g class="cursor-position">
+    <rect class="cursor" x="96" y="196"
+          width="3.5" height="39" rx="1.75" fill="#95BAFF"/>
+  </g>
+
+  <!-- Completion -->
+  <g class="done">
+    <circle cx="766" cy="216" r="18" fill="#285BD4"/>
+    <path class="tick" d="M758 216L764 222L775 210"
+          fill="none" stroke="#F7F9FC" stroke-width="3"
+          stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

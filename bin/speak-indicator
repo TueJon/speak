@@ -40,7 +40,11 @@ except OSError:
     sys.exit(0)
 
 BIN = os.path.expanduser("~/.local/bin/speak")
-IDLE_ICON = "audio-input-microphone-symbolic"
+# Speak's own symbolic icon (installed by install.sh), else the system microphone.
+OWN_ICON = "at.jonastuechler.Speak-symbolic"
+ICON_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
+                        "icons/hicolor/symbolic/apps")
+IDLE_ICON = OWN_ICON if os.path.exists(os.path.join(ICON_DIR, OWN_ICON + ".svg")) else "audio-input-microphone-symbolic"
 
 # state -> (themed icon name, panel label)
 VIEW = {
@@ -49,6 +53,8 @@ VIEW = {
 }
 
 ind = AppInd.Indicator.new("speak", IDLE_ICON, AppInd.IndicatorCategory.APPLICATION_STATUS)
+if IDLE_ICON == OWN_ICON:
+    ind.set_icon_theme_path(ICON_DIR)  # the tray finds the icon even if its theme cache is stale
 menu = Gtk.Menu()
 sys.path.insert(0, os.path.expanduser("~/.local/share/speak"))
 import transcribe as core  # noqa: E402  (installed by install.sh)
