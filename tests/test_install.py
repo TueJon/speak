@@ -101,7 +101,8 @@ class InstallTests(unittest.TestCase):
             autostart = home / ".config/autostart/whisper-dictate-indicator.desktop"
             autostart.parent.mkdir(parents=True)
             autostart.write_text("old")
-            for program in ("speak", "setsid", "pkill"):
+            (old / "transcribe.py").write_text("old")
+            for program in ("setsid", "pkill"):
                 (bin_dir / program).write_text("#!/bin/sh\nexit 0\n")
                 (bin_dir / program).chmod(0o755)
             env = os.environ | {"HOME": str(home), "PATH": f'{bin_dir}:{os.environ["PATH"]}',
@@ -123,4 +124,6 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(any((bin_dir / p).exists() for p in
                                  ("whisper-dictate", "whisper-dictate-indicator", "whisper-dictate-app")))
             self.assertFalse(autostart.exists())
+            self.assertIn("speak-indicator", (autostart.parent / "speak-indicator.desktop").read_text())
             self.assertTrue((bin_dir / "speak-indicator").exists())
+            self.assertTrue(os.access(bin_dir / "speak", os.X_OK))

@@ -74,6 +74,21 @@ EOF
     fi
 }
 
+# The indicator starts on login.
+write_autostart() {
+    AUTO="$HOME/.config/autostart/speak-indicator.desktop"
+    mkdir -p "$(dirname "$AUTO")"
+    cat > "$AUTO" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Speak Indicator
+Comment=Top-bar recording/transcribing status for speak
+Exec=$BIN_DIR/speak-indicator
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+}
+
 # So an update takes effect now.
 restart_indicator() {
     pkill -u "$(id -u)" -f "^python3 $BIN_DIR/speak-indicator" || true
@@ -177,13 +192,14 @@ install_engine() {
 
 migrate_old_name
 if "$update_only"; then
-    if [[ ! -x "$SPEAK_HOME/venv/bin/python" || ! -x "$BIN_DIR/speak" ]]; then
+    if [[ ! -x "$SPEAK_HOME/venv/bin/python" || ! -f "$SPEAK_HOME/transcribe.py" ]]; then
         warn "No existing install found. Run ./install.sh --no-model first."
         exit 1
     fi
     install_engine
     install_scripts
     register_shortcuts
+    write_autostart
     restart_indicator
     say "Updated; the local model downloads on its first use. Run speak --configure gemini to enable cloud dictation."
     exit
@@ -239,19 +255,7 @@ if command -v gnome-extensions >/dev/null; then
         || warn "No AppIndicator extension active — the top-bar icon won't show. Install 'gnome-shell-extension-appindicator' and enable it."
 fi
 
-# Autostart on login.
-AUTO="$HOME/.config/autostart/speak-indicator.desktop"
-mkdir -p "$(dirname "$AUTO")"
-cat > "$AUTO" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Speak Indicator
-Comment=Top-bar recording/transcribing status for speak
-Exec=$BIN_DIR/speak-indicator
-X-GNOME-Autostart-enabled=true
-NoDisplay=true
-EOF
-
+write_autostart
 restart_indicator
 
 say "Done. Make sure $BIN_DIR is on your PATH, then press the shortcut to dictate."
