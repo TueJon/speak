@@ -29,7 +29,10 @@ import transcribe as core  # noqa: E402  (installed next to the model)
 BIN = str(Path.home() / ".local/bin/speak")
 PYTHON = str(DATA / "venv/bin/python")
 RUN = core.runtime_dir()
-VERSION = "1.0"
+try:
+    VERSION = (DATA / "VERSION").read_text().strip()
+except OSError:
+    VERSION = "development"
 PROVIDERS = {"openai": "OpenAI", "gemini": "Google Gemini", "elevenlabs": "ElevenLabs", "soniox": "Soniox",
              "deepgram": "Deepgram"}
 BACKENDS = [
