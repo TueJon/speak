@@ -24,9 +24,16 @@ from uuid import uuid4
 import wave
 
 
-# In the order they are tried after the chosen one.
-MODELS = {"openai": "gpt-transcribe", "gemini": "gemini-transcribe-1", "elevenlabs": "scribe_v3",
-          "soniox": "stt-async-v6", "deepgram": "nova-3"}
+# In the order they are tried after the chosen one. Settings can name another model per provider.
+DEFAULT_MODELS = {"openai": "gpt-transcribe", "gemini": "gemini-transcribe-1", "elevenlabs": "scribe_v3",
+                  "soniox": "stt-async-v6", "deepgram": "nova-3"}
+MODELS = dict(DEFAULT_MODELS)  # filled from the config by read_config()
+# Streaming engines for live mode (live.py): the text grows while you speak.
+LIVE_MODELS = {"soniox": "stt-rt-v6", "openai": "gpt-live-transcribe"}
+# US$ per audio minute, list prices of December 2026, for the usage page. Unknown models count as 0.
+PRICES = {"gpt-transcribe": 0.0045, "gemini-transcribe-1": 0.0032, "scribe_v3": 0.20 / 60,
+          "stt-async-v6": 0.10 / 60, "nova-3": 0.0052, "gpt-live-transcribe": 0.017,
+          "stt-rt-v6": 0.12 / 60, "local": 0.0}
 HOSTS = {"openai": "api.openai.com", "gemini": "generativelanguage.googleapis.com",
          "elevenlabs": "api.elevenlabs.io", "soniox": "api.soniox.com", "deepgram": "api.deepgram.com"}
 KEY_NAMES = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY", "elevenlabs": "ELEVEN_API_KEY",
@@ -73,7 +80,7 @@ def shortcut_label(accelerator):
 
 
 def shortcuts():
-    """The GNOME shortcuts of speak, as {"dictate": ..., "cancel": ..., "talk": ...}."""
+    """The GNOME shortcuts of speak, as {"dictate": ..., "cancel": ...}."""
     from gi.repository import Gio  # system Python only
 
     base = "org.gnome.settings-daemon.plugins.media-keys"
@@ -84,9 +91,117 @@ def shortcuts():
     for path in Gio.Settings.new(base).get_strv("custom-keybindings"):
         entry = Gio.Settings.new_with_path(f"{base}.custom-keybinding", path)
         program, _, action = entry.get_string("command").strip().partition(" ")
-        if program.endswith("/speak") and action in ("", "cancel", "talk"):
+        if program.endswith("/speak") and action in ("", "cancel"):
             found[action or "dictate"] = shortcut_label(entry.get_string("binding"))
     return found
+
+
+def live_mode():
+    """Stream the audio while recording, so the text is ready right after the stop press."""
+    return read_config().get("live", "off") == "on"
+
+
+def set_live_mode(enabled):
+    save_config({**read_config(), "live": "on" if enabled else "off"})
+
+
+def live_backend(config=None):
+    config = read_config() if config is None else config
+    provider = config.get("live_backend", "soniox")
+    return provider if provider in LIVE_MODELS else "soniox"
+
+
+def model_for(provider, config=None):
+    config = read_config() if config is None else config
+    return config.get(f"{provider}_model", "").strip() or DEFAULT_MODELS[provider]
+
+
+def key_source(config, provider):
+    """Where the key comes from: 'environment', 'settings', 'file <path>', or None."""
+    name = KEY_NAMES[provider]
+    if os.environ.get(name):
+        return "environment"
+    if config.get(name):
+        return "settings"
+    if config.get(f"{name}_FILE") and api_key(config, provider):
+        return f"file {config[f'{name}_FILE']}"
+    return None
+
+
+def set_key(provider, key):
+    """Store a key in the settings file (mode 0600); an empty key removes the stored one."""
+    key = key.strip()
+    if key and (not key.isascii() or not key.isprintable() or any(c.isspace() for c in key)):
+        raise ValueError("The API key must contain only printable, non-space ASCII.")
+    config = read_config()
+    name = KEY_NAMES[provider]
+    config.pop(name, None)
+    if key:
+        config[name] = key
+    else:
+        config.pop(f"{name}_FILE", None)
+    save_config(config)
+
+
+def check_key(provider, config=None):
+    """Ask the provider whether the key works, without sending audio. Returns None or the problem."""
+    config = read_config() if config is None else config
+    key = api_key(config, provider)
+    if not key:
+        return "no key"
+    url, headers = {
+        "openai": ("https://api.openai.com/v1/models", {"Authorization": f"Bearer {key}"}),
+        "gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", {"x-goog-api-key": key}),
+        "elevenlabs": ("https://api.elevenlabs.io/v1/models", {"xi-api-key": key}),
+        "soniox": ("https://api.soniox.com/v1/models", {"Authorization": f"Bearer {key}"}),
+        "deepgram": ("https://api.deepgram.com/v1/projects", {"Authorization": f"Token {key}"}),
+    }[provider]
+    try:
+        post_json(url, headers, None, 10, method="GET")
+    except CloudError as exc:
+        return str(exc)
+    return None
+
+
+def audio_seconds(audio):
+    """Length of a 16 kHz mono 16-bit recording, from its size."""
+    try:
+        return max(0.0, (Path(audio).stat().st_size - 44) / 32_000)
+    except OSError:
+        return 0.0
+
+
+def usage_path():
+    return history_path().with_name("usage.jsonl")
+
+
+def add_usage(engine, seconds, mode="file"):
+    """One line per transcription, kept forever and without text, for the usage page."""
+    usage_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    line = json.dumps({"time": datetime.now().isoformat(timespec="seconds"), "engine": engine,
+                       "audio_seconds": round(seconds, 1), "mode": mode})
+    fd = os.open(usage_path(), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as file:
+        file.write(line + "\n")
+
+
+def read_usage():
+    entries = []
+    try:
+        for line in usage_path().read_text(encoding="utf-8").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("audio_seconds"), (int, float)):
+                entries.append(entry)
+    except FileNotFoundError:
+        pass
+    return entries
+
+
+def cost(entry):
+    return entry["audio_seconds"] / 60 * PRICES.get(entry.get("engine"), 0.0)
 
 
 def auto_paste():
@@ -185,10 +300,11 @@ def read_history():
     return entries
 
 
-def add_history(text, engine, seconds):
+def add_history(text, engine, seconds, audio=0.0):
+    """`seconds`: the wait after the stop press; `audio`: the recording's length."""
     entries = read_history()[-(HISTORY_ENTRIES - 1):]
     entries.append({"time": datetime.now().isoformat(timespec="seconds"), "text": text,
-                    "engine": engine, "seconds": round(seconds, 1)})
+                    "engine": engine, "seconds": round(seconds, 1), "audio_seconds": round(audio, 1)})
     write_private(history_path(), "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
 
 
@@ -203,6 +319,7 @@ def read_config():
         raise ValueError("Expected a JSON object in the dictation configuration.")
     if not all(isinstance(value, str) for value in config.values()):
         raise ValueError("Dictation configuration values must be strings.")
+    MODELS.update({p: config.get(f"{p}_model", "").strip() or m for p, m in DEFAULT_MODELS.items()})
     return config
 
 
@@ -643,8 +760,12 @@ def main():
             began = time.monotonic()
             text, engine = transcribe(args.audio)
             text = text.strip()
-            if text and os.environ.get("SPEAK_DESKTOP") == "1":
-                add_history(text, engine, time.monotonic() - began)
+            if os.environ.get("SPEAK_DESKTOP") == "1":
+                length = audio_seconds(args.audio)
+                if engine != "silence":
+                    add_usage(engine, length)
+                if text:
+                    add_history(text, engine, time.monotonic() - began, length)
             sys.stdout.write(text)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"speak: {exc}\n")
