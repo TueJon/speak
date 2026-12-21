@@ -60,15 +60,31 @@ LIVE_OUT="$RUNDIR/live.out"
 
 SND="/usr/share/sounds/freedesktop/stereo"
 notify() { notify-send -a "Speak" -t "${2:-3000}" "🎙 Speak" "$1" >/dev/null 2>&1 || true; }
+# Sound feedback for start, stop, done and cancel. Settings → Sounds: classic (system sounds),
+# subtle (Speak's own, quieter) or off, at 25–100 % volume. Both written by transcribe.py's save_config.
+SOUND_STYLE="$(sed -n 's/^ *"sounds": "\([a-z]*\)",\{0,1\}$/\1/p' "$CONFIG" 2>/dev/null | head -1)" || SOUND_STYLE=
+SOUND_VOLUME="$(sed -n 's/^ *"sound_volume": "\([0-9]*\)",\{0,1\}$/\1/p' "$CONFIG" 2>/dev/null | head -1)" || SOUND_VOLUME=
+[[ "$SOUND_VOLUME" =~ ^([1-9][0-9]?|100)$ ]] || SOUND_VOLUME=100
 # 9>&- : never let the backgrounded player inherit (and pin) the lock fd.
 play() {
-    if [[ -f "$1" ]]; then
-        paplay "$1" >/dev/null 2>&1 9>&- &
+    local file
+    case "${SOUND_STYLE:-classic}" in
+        off) return 0 ;;
+        subtle) file="$SPEAK_HOME/sounds/subtle-$1.oga" ;;
+        *) case "$1" in
+               start) file="$SND/bell.oga" ;;
+               stop) file="$SND/window-attention.oga" ;;
+               done) file="$SND/complete.oga" ;;
+               cancel) file="$SPEAK_HOME/sounds/cancel.oga" ;;
+           esac ;;
+    esac
+    if [[ -f "$file" ]]; then
+        paplay --volume="$((65536 * SOUND_VOLUME / 100))" "$file" >/dev/null 2>&1 9>&- &
     fi
 }
 # Two falling notes; the start bell rises, so the ear tells them apart.
 cancelled() {
-    play "$SPEAK_HOME/sounds/cancel.oga"
+    play cancel
     notify "Dictation discarded."
 }
 # Publish UI state (idle|recording|transcribing) for the top-bar
@@ -151,7 +167,7 @@ if [ -f "$PIDFILE" ]; then
         cancelled
     else
         state_set transcribing
-        play "$SND/window-attention.oga"
+        play stop
     fi
     rec_pid="$(cat "$PIDFILE")"; rm -f "$PIDFILE"
     # Stop the recorder, escalating so it can never become a runaway:
@@ -243,12 +259,12 @@ if [ -f "$PIDFILE" ]; then
     fi
     # Written by transcribe.py's save_config, so the format is fixed.
     if grep -q '"auto_paste": "off"' "$CONFIG" 2>/dev/null; then
-        play "$SND/complete.oga"
+        play done
         notify "✓ On the clipboard: ${text:0:80}"
         exit 0
     fi
     if [[ ${#paste[@]} -eq 0 ]]; then
-        play "$SND/complete.oga"
+        play done
         notify "✓ On the clipboard, paste with Ctrl+V (auto-paste needs GNOME on Wayland): ${text:0:80}"
         exit 0
     fi
@@ -257,7 +273,7 @@ if [ -f "$PIDFILE" ]; then
         notify "On clipboard — press your paste shortcut (auto-paste failed, see $LOG)"
         exit 0
     fi
-    play "$SND/complete.oga"
+    play done
     notify "✓ ${text:0:80}"
 else
     # ---------- START: begin recording ----------
@@ -287,7 +303,7 @@ else
                 printf '%s\n' "$!" > "$LIVE_PID"
             fi
             state_set recording
-            play "$SND/bell.oga"
+            play start
             # Load the local model while the user speaks, if this clip will need it.
             "$VENV_PY" "$TR_SCRIPT" --preload </dev/null >/dev/null 2>&1 9>&- &
             exit 0

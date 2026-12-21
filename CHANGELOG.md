@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.4 (2026-12-21)
+
+- Sounds can be changed in Settings → Output: Classic (the desktop's sounds), Subtle (Speak's own, shorter and
+  quieter) or Off, at 25–100 % volume, with a Listen button.
+
 ## 1.0.3 (2026-12-21)
 
 - New icon, **Cadence Night**: three voice bars whose final beat is a glowing text cursor. The top bar uses a matching

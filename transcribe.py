@@ -135,6 +135,37 @@ def microphones():
             and (s.get("properties") or {}).get("device.class") != "monitor"]
 
 
+SOUND_STYLES = ("classic", "subtle", "off")
+SOUND_VOLUMES = (25, 50, 75, 100)
+
+
+def sound_style(config=None):
+    config = read_config() if config is None else config
+    style = config.get("sounds", "classic")
+    return style if style in SOUND_STYLES else "classic"
+
+
+def sound_volume(config=None):
+    config = read_config() if config is None else config
+    try:
+        volume = int(config.get("sound_volume", "100"))
+    except ValueError:
+        return 100
+    return volume if 1 <= volume <= 100 else 100
+
+
+def sound_file(event, style):
+    """The file bin/speak plays for start, stop, done or cancel (keep both in step)."""
+    if style == "off":
+        return None
+    if style == "subtle":
+        return data_dir() / "sounds" / f"subtle-{event}.oga"
+    if event == "cancel":
+        return data_dir() / "sounds" / "cancel.oga"
+    name = {"start": "bell", "stop": "window-attention", "done": "complete"}[event]
+    return Path("/usr/share/sounds/freedesktop/stereo") / f"{name}.oga"
+
+
 def live_mode():
     """Stream the audio while recording, so the text is ready right after the stop press."""
     return read_config().get("live", "off") == "on"
