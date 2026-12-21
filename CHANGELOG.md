@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1 (2026-12-21)
+
+- The installer's last line points new users to the app's setup assistant and warns only when `~/.local/bin` is
+  missing from `PATH`.
+- Shortcut registration copes with an empty answer from `gsettings`.
+
 ## 1.0.0 (2026-12-21)
 
 First release as an app.
