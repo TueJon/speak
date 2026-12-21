@@ -16,9 +16,10 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
+gi.require_version("PangoCairo", "1.0")
 from datetime import date, datetime, timedelta
 
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango, PangoCairo
 
 DATA = Path.home() / ".local/share/speak"
 sys.path.insert(0, str(DATA))
@@ -56,6 +57,77 @@ def launch(*args):
     subprocess.Popen([BIN, *args], start_new_session=True)
 
 
+class Chart(Gtk.DrawingArea):
+    """One series of bars in the accent colour, anchored to a baseline. The tallest bar carries its value,
+    the axis names the first, middle and last bucket, and every bar has a tooltip with the details."""
+
+    PAD_LEFT, PAD_RIGHT, PAD_TOP, PAD_BOTTOM = 14, 14, 26, 26
+
+    def __init__(self):
+        super().__init__(content_height=200, hexpand=True, has_tooltip=True)
+        self.bars = []  # (value, tooltip, axis label)
+        self.set_draw_func(self.draw)
+        self.connect("query-tooltip", self.tooltip)
+
+    def set_bars(self, bars):
+        self.bars = bars
+        self.queue_draw()
+
+    def slot(self, width):
+        return (width - self.PAD_LEFT - self.PAD_RIGHT) / max(1, len(self.bars))
+
+    def text(self, cr, label, x, y, color, alpha, centre=True):
+        layout = self.create_pango_layout(label)
+        layout.set_font_description(Pango.FontDescription.from_string("9"))
+        w, _ = layout.get_pixel_size()
+        cr.set_source_rgba(color.red, color.green, color.blue, alpha)
+        cr.move_to(x - w / 2 if centre else x, y)
+        PangoCairo.show_layout(cr, layout)
+
+    def draw(self, _, cr, width, height):
+        if not self.bars:
+            return
+        ink = self.get_color()
+        style = Adw.StyleManager.get_default()
+        accent = style.get_accent_color_rgba() if hasattr(style, "get_accent_color_rgba") else ink
+        top = max(v for v, _, _ in self.bars) or 1
+        base = height - self.PAD_BOTTOM
+        slot = self.slot(width)
+        bar = max(2.0, min(28.0, slot - 2))  # at least a 2 px surface gap between bars
+        cr.set_source_rgba(ink.red, ink.green, ink.blue, 0.18)
+        cr.rectangle(self.PAD_LEFT, base, width - self.PAD_LEFT - self.PAD_RIGHT, 1)
+        cr.fill()
+        tallest = max(range(len(self.bars)), key=lambda i: self.bars[i][0])
+        for i, (value, _, _) in enumerate(self.bars):
+            if value <= 0:
+                continue
+            h = max(2.0, (base - self.PAD_TOP) * value / top)
+            x = self.PAD_LEFT + i * slot + (slot - bar) / 2
+            r = min(4.0, bar / 2, h)
+            cr.new_sub_path()
+            cr.arc(x + r, base - h + r, r, 3.1416, 1.5 * 3.1416)
+            cr.arc(x + bar - r, base - h + r, r, 1.5 * 3.1416, 0)
+            cr.line_to(x + bar, base)
+            cr.line_to(x, base)
+            cr.close_path()
+            cr.set_source_rgba(accent.red, accent.green, accent.blue, 1)
+            cr.fill()
+            if i == tallest:
+                self.text(cr, f"{value:.1f} min", x + bar / 2, base - h - 18, ink, 0.9)
+        n = len(self.bars)
+        for i in sorted({0, n // 2, n - 1}):
+            self.text(cr, self.bars[i][2], self.PAD_LEFT + (i + 0.5) * slot, base + 6, ink, 0.6)
+
+    def tooltip(self, _, x, y, keyboard, tip):
+        if not self.bars:
+            return False
+        i = int((x - self.PAD_LEFT) // self.slot(self.get_width()))
+        if 0 <= i < len(self.bars):
+            tip.set_text(self.bars[i][1])
+            return True
+        return False
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Speak", default_width=620, default_height=720)
@@ -77,7 +149,7 @@ class Window(Adw.ApplicationWindow):
         self.keys = core.shortcuts()
         pages = [("dictate", "Dictate", "audio-input-microphone-symbolic", self.dictate_page()),
                  ("compare", "Compare", "view-list-symbolic", self.compare_page()),
-                 ("usage", "Usage", "utilities-system-monitor-symbolic", self.usage_page()),
+                 ("usage", "Statistics", "utilities-system-monitor-symbolic", self.usage_page()),
                  ("settings", "Settings", "emblem-system-symbolic", self.settings_page())]
         for name, title, icon, page in pages:
             self.stack.add_titled_with_icon(page, name, title, icon)
@@ -201,52 +273,162 @@ class Window(Adw.ApplicationWindow):
         self.sample.set_label("Record a sample")
         self.sample.set_sensitive(True)
 
-    # ---- Usage ---------------------------------------------------------------------------
+    # ---- Statistics ----------------------------------------------------------------------
+    PERIODS = [("Today", 0), ("Last 7 days", 6), ("Last 30 days", 29), ("All time", None)]
+
     def usage_page(self):
+        self.period = Gtk.DropDown.new_from_strings([title for title, _ in self.PERIODS])
+        self.period.set_selected(1)
+        self.period.set_valign(Gtk.Align.CENTER)
+        self.period.connect("notify::selected", lambda *_: self.show_usage())
+        top = Gtk.Box(spacing=12)
+        heading = Gtk.Label(label="Statistics", xalign=0, hexpand=True)
+        heading.add_css_class("title-2")
+        top.append(heading)
+        top.append(self.period)
+        self.tiles = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=12,
+                                 row_spacing=12, min_children_per_line=2, max_children_per_line=4)
+        self.chart = Chart()
+        self.chart_group = Adw.PreferencesGroup(title="Minutes spoken")
+        frame = Gtk.Frame(child=self.chart)
+        frame.add_css_class("card")
+        self.chart_group.add(frame)
         self.usage_groups = []
         self.usage_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
-        return self.column(self.usage_box, self.hint(
-            "Estimated from the length of each recording and the providers' list prices. "
-            "Your provider's bill is what counts."))
+        return self.column(top, self.tiles, self.chart_group, self.usage_box, self.hint(
+            "Costs are estimates: recording length times the providers' list prices. Tokens and billed minutes "
+            "are what the provider reported, where it does. Your provider's bill is what counts."))
+
+    @staticmethod
+    def tile(value, caption):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=14, margin_bottom=14,
+                      margin_start=14, margin_end=14)
+        number = Gtk.Label(label=value, xalign=0)
+        number.add_css_class("title-1")
+        number.add_css_class("numeric")
+        text = Gtk.Label(label=caption, xalign=0)
+        text.add_css_class("dim-label")
+        box.append(number)
+        box.append(text)
+        card = Gtk.Frame(child=box)
+        card.add_css_class("card")
+        return card
 
     def show_usage(self):
-        for group in self.usage_groups:
-            self.usage_box.remove(group)
         entries = core.read_usage()
         today = date.today()
-
-        def day(entry):
+        title, back = self.PERIODS[self.period.get_selected()]
+        days = {}
+        for entry in entries:
             try:
-                return datetime.fromisoformat(entry["time"]).date()
+                entry["_dt"] = datetime.fromisoformat(entry["time"])
             except (KeyError, ValueError):
-                return None
+                continue
+        entries = [e for e in entries if "_dt" in e]
+        first = today - timedelta(back) if back is not None else min((e["_dt"].date() for e in entries), default=today)
+        chosen = [e for e in entries if e["_dt"].date() >= first]
 
-        def summary(selected):
-            minutes = sum(e["audio_seconds"] for e in selected) / 60
-            dollars = sum(core.cost(e) for e in selected)
-            return f"{len(selected)} recordings · {minutes:.1f} min · about ${dollars:.2f}"
+        minutes = sum(e["audio_seconds"] for e in chosen) / 60
+        words = sum(e.get("words", 0) for e in chosen)
+        dollars = sum(core.cost(e) for e in chosen)
+        self.tiles.remove_all()
+        for value, caption in ((f"{len(chosen)}", "dictations"), (f"{minutes:.1f}", "minutes spoken"),
+                               (f"{words:,}".replace(",", " "), "words"), (f"${dollars:.2f}", "estimated cost")):
+            self.tiles.append(self.tile(value, caption))
 
-        periods = Adw.PreferencesGroup(title="Usage")
-        for title, first, last in (("Today", today, today),
-                                   ("Yesterday", today - timedelta(1), today - timedelta(1)),
-                                   ("Last 7 days", today - timedelta(6), today),
-                                   ("This month", today.replace(day=1), today),
-                                   ("All time", date.min, today)):
-            selected = [e for e in entries if (d := day(e)) and first <= d <= last]
-            periods.add(Adw.ActionRow(title=title, subtitle=summary(selected)))
-        engines = Adw.PreferencesGroup(title="By engine")
-        for engine in sorted({e.get("engine") for e in entries}, key=str):
-            selected = [e for e in entries if e.get("engine") == engine]
+        # Bars: hours for today, days up to 60, weeks beyond.
+        if back == 0:
+            buckets = [(datetime.combine(today, datetime.min.time()) + timedelta(hours=h)) for h in range(24)]
+            key, label = (lambda e: e["_dt"].hour), (lambda i, b: f"{b:%H}:00")
+            values = {h: [] for h in range(24)}
+            self.chart_group.set_title("Minutes spoken per hour")
+        else:
+            span = (today - first).days + 1
+            step = 1 if span <= 60 else 7
+            buckets = [first + timedelta(i) for i in range(0, span, step)]
+            key = (lambda e: (e["_dt"].date() - first).days // step)
+            label = (lambda i, b: f"{b:%a %d %b}" if step == 1 else f"Week of {b:%d %b}")
+            values = {i: [] for i in range(len(buckets))}
+            self.chart_group.set_title("Minutes spoken per " + ("day" if step == 1 else "week"))
+        for e in chosen:
+            values.setdefault(key(e), []).append(e)
+        bars = []
+        for i, b in enumerate(buckets):
+            group = values.get(i, [])
+            m = sum(e["audio_seconds"] for e in group) / 60
+            bars.append((m, f"{label(i, b)}: {m:.1f} min, {len(group)} dictations, about "
+                            f"${sum(core.cost(e) for e in group):.2f}",
+                         f"{b:%H}" if back == 0 else f"{b:%d.%m}"))
+        self.chart.set_bars(bars)
+
+        for group in self.usage_groups:
+            self.usage_box.remove(group)
+        self.usage_groups = []
+        details = Adw.PreferencesGroup(title="Details")
+
+        def row(name, value, subtitle=None):
+            r = Adw.ActionRow(title=name, subtitle=subtitle or "")
+            v = Gtk.Label(label=value, xalign=1)
+            v.add_css_class("numeric")
+            r.add_suffix(v)
+            details.add(r)
+
+        def median(xs):
+            xs = sorted(xs)
+            return (xs[len(xs) // 2] + xs[(len(xs) - 1) // 2]) / 2 if xs else None
+
+        lengths = [e["audio_seconds"] for e in chosen]
+        if lengths:
+            row("Average recording", f"{sum(lengths) / len(lengths):.0f} s", f"Longest {max(lengths):.0f} s")
+        for mode, name in (("file", "Wait after stop, file"), ("live", "Wait after stop, live")):
+            waits = [e["wait_seconds"] for e in chosen if e.get("mode", "file") == mode and "wait_seconds" in e]
+            if waits:
+                row(name, f"{median(waits):.1f} s", f"Median of {len(waits)}; slowest {max(waits):.1f} s")
+        counted = [e for e in chosen if "words" in e and e["audio_seconds"] >= 3]
+        if counted:
+            rate = sum(e["words"] for e in counted) / (sum(e["audio_seconds"] for e in counted) / 60)
+            row("Speaking rate", f"{rate:.0f} words/min")
+            saved = words / 40 - minutes
+            if saved > 0:
+                row("Time saved", f"{saved / 60:.1f} h" if saved >= 90 else f"{saved:.0f} min",
+                    "Compared with typing the same words at 40 words per minute")
+        if chosen:
+            live = sum(1 for e in chosen if e.get("mode") == "live")
+            row("Live transcription", f"{100 * live / len(chosen):.0f} %", f"{live} of {len(chosen)} dictations")
+            fallbacks = sum(1 for e in chosen if e.get("fallback"))
+            row("Fallbacks", str(fallbacks), "The chosen engine failed and the next one took over")
+            hours = {}
+            for e in chosen:
+                hours[e["_dt"].hour] = hours.get(e["_dt"].hour, 0) + 1
+            busiest = max(hours, key=hours.get)
+            row("Busiest hour", f"{busiest:02d}:00", f"{hours[busiest]} dictations")
+        self.usage_groups.append(details)
+
+        engines = Adw.PreferencesGroup(title="By model")
+        for engine in sorted({e.get("engine") for e in chosen}, key=lambda n: -sum(
+                x["audio_seconds"] for x in chosen if x.get("engine") == n)):
+            group = [e for e in chosen if e.get("engine") == engine]
+            m = sum(e["audio_seconds"] for e in group) / 60
+            parts = [f"{len(group)} dictations", f"{m:.1f} min", f"about ${sum(core.cost(e) for e in group):.2f}"]
+            tokens_in = sum(e.get("input_tokens", 0) for e in group)
+            tokens_out = sum(e.get("output_tokens", 0) for e in group)
+            if tokens_in or tokens_out:
+                parts.append(f"{tokens_in:,} tokens in, {tokens_out:,} out".replace(",", " "))
+            billed = sum(e.get("billed_seconds", 0) for e in group)
+            if billed:
+                parts.append(f"{billed / 60:.1f} min billed")
             price = core.PRICES.get(engine)
-            note = f" · ${price * 60:.2f} per hour" if price else ""
-            engines.add(Adw.ActionRow(title=ENGINE_NAMES.get(engine, str(engine)), subtitle=summary(selected) + note))
-        if not entries:
-            engines.add(Adw.ActionRow(title="Nothing transcribed yet"))
-        self.usage_groups = [periods, engines]
-        if any(e.get("estimated") for e in entries):
-            note = Adw.PreferencesGroup(description="Older entries were reconstructed from the history and the "
-                                                    "shortcut presses; their length is an estimate.")
-            self.usage_groups.append(note)
+            name = ENGINE_NAMES.get(engine, str(engine))
+            engines.add(Adw.ActionRow(title=f"{name} · {engine}" if name != engine else str(engine),
+                                      subtitle=" · ".join(parts) + (f"\n${price * 60:.2f} per hour" if price else ""),
+                                      subtitle_lines=2))
+        if not chosen:
+            engines.add(Adw.ActionRow(title="Nothing transcribed in this period"))
+        self.usage_groups.append(engines)
+        if any(e.get("estimated") for e in chosen):
+            self.usage_groups.append(Adw.PreferencesGroup(
+                description="Dictations before 21 December 2026 were reconstructed from the history and the "
+                            "shortcut presses: their length is an estimate, and they have no token counts."))
         for group in self.usage_groups:
             self.usage_box.append(group)
 

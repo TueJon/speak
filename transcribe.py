@@ -54,6 +54,10 @@ MAX_VOCABULARY = 100
 HISTORY_ENTRIES = 200
 
 
+# What the provider reported for the last request: billed_seconds or input/output tokens.
+LAST_USAGE = {}
+
+
 class CloudError(Exception):
     pass
 
@@ -175,11 +179,17 @@ def usage_path():
     return history_path().with_name("usage.jsonl")
 
 
-def add_usage(engine, seconds, mode="file"):
-    """One line per transcription, kept forever and without text, for the usage page."""
+def add_usage(engine, seconds, mode="file", text="", wait=None, fallback=False, reported=None):
+    """One line per transcription for the statistics page: lengths, counts and provider usage, never the text."""
     usage_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    line = json.dumps({"time": datetime.now().isoformat(timespec="seconds"), "engine": engine,
-                       "audio_seconds": round(seconds, 1), "mode": mode})
+    entry = {"time": datetime.now().isoformat(timespec="seconds"), "engine": engine,
+             "audio_seconds": round(seconds, 1), "mode": mode, "words": len(text.split()), "chars": len(text)}
+    if wait is not None:
+        entry["wait_seconds"] = round(wait, 2)
+    if fallback:
+        entry["fallback"] = True
+    entry.update(reported or {})
+    line = json.dumps(entry)
     fd = os.open(usage_path(), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as file:
         file.write(line + "\n")
@@ -404,6 +414,11 @@ def post_json(url, headers, body, timeout, method="POST"):
     return data
 
 
+def note_usage(**values):
+    LAST_USAGE.clear()
+    LAST_USAGE.update({k: v for k, v in values.items() if isinstance(v, (int, float)) and not isinstance(v, bool)})
+
+
 def gemini_transcribe(audio, key, lang, timeout, vocabulary=()):
     options = {"language_codes": [lang] if lang else list(LANGUAGES), "mode": "smart"}
     if vocabulary:
@@ -422,6 +437,8 @@ def gemini_transcribe(audio, key, lang, timeout, vocabulary=()):
     )
     if result.get("status") != "completed":
         raise CloudError("incomplete transcription")
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    note_usage(input_tokens=usage.get("total_input_tokens"), output_tokens=usage.get("total_output_tokens"))
     try:
         return "".join(
             part["text"] for step in result["steps"] if step["type"] == "model_output"
@@ -436,8 +453,14 @@ def openai_transcribe(audio, key, lang, timeout, vocabulary=()):
     fields += [("languages[]", code) for code in ([lang] if lang else LANGUAGES)]
     fields += [("keywords[]", term) for term in vocabulary]
     form, body = multipart(fields, audio)
-    return text_of(post_json("https://api.openai.com/v1/audio/transcriptions",
-                             {"Authorization": f"Bearer {key}", **form}, body, timeout))
+    result = post_json("https://api.openai.com/v1/audio/transcriptions",
+                       {"Authorization": f"Bearer {key}", **form}, body, timeout)
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    if usage.get("type") == "duration":
+        note_usage(billed_seconds=usage.get("seconds"))
+    elif usage.get("type") == "tokens":
+        note_usage(input_tokens=usage.get("input_tokens"), output_tokens=usage.get("output_tokens"))
+    return text_of(result)
 
 
 def elevenlabs_transcribe(audio, key, lang, timeout, vocabulary=()):
@@ -473,12 +496,14 @@ def soniox_transcribe(audio, key, lang, timeout, vocabulary=()):
         path = "transcriptions/" + call("POST", "transcriptions", json.dumps(job).encode("utf-8"),
                                         {"Content-Type": "application/json"})["id"]
         created.insert(0, path)
-        while (status := call("GET", path)["status"]) != "completed":
+        while (status := (job := call("GET", path))["status"]) != "completed":
             if status == "error":
                 raise CloudError("transcription failed")
             if time.monotonic() > deadline:
                 raise CloudError("timed out")
             time.sleep(0.3)
+        if isinstance(job.get("audio_duration_ms"), (int, float)):
+            note_usage(billed_seconds=job["audio_duration_ms"] / 1000)
         return text_of(call("GET", f"{path}/transcript"))
     except KeyError:
         raise CloudError("invalid transcription response") from None
@@ -496,6 +521,7 @@ def deepgram_transcribe(audio, key, lang, timeout, vocabulary=()):
              ("mip_opt_out", "true"), *(("keyterm", term) for term in vocabulary)]
     result = post_json(f"https://api.deepgram.com/v1/listen?{urlencode(query)}",
                        {"Authorization": f"Token {key}", "Content-Type": "audio/wav"}, audio, timeout)
+    note_usage(billed_seconds=(result.get("metadata") or {}).get("duration"))
     try:
         return result["results"]["channels"][0]["alternatives"][0]["transcript"]
     except (KeyError, IndexError, TypeError):
@@ -691,6 +717,7 @@ def transcribe(audio):
     if is_silent(audio):
         return "", "silence"
     problems, unreachable = [], 0
+    LAST_USAGE.clear()
     if order and audio.stat().st_size > CLOUD_MAX_BYTES:
         order, problems = [], [TOO_LONG]
     for provider in order:
@@ -704,10 +731,14 @@ def transcribe(audio):
         else:
             if problems:
                 print(f"[speak] {'; '.join(problems)}. Used {provider}.", file=sys.stderr)
+            LAST_USAGE["fallback"] = bool(problems)
             return text, MODELS[provider]
     if problems:
         report_fallback(problems)
-    return local_transcribe(audio, lang), "local"
+    text = local_transcribe(audio, lang)
+    LAST_USAGE.clear()
+    LAST_USAGE["fallback"] = bool(problems) and config.get("backend", "local") != "local"
+    return text, "local"
 
 
 def compare(audio):
@@ -761,11 +792,13 @@ def main():
             text, engine = transcribe(args.audio)
             text = text.strip()
             if os.environ.get("SPEAK_DESKTOP") == "1":
-                length = audio_seconds(args.audio)
+                length, wait = audio_seconds(args.audio), time.monotonic() - began
                 if engine != "silence":
-                    add_usage(engine, length)
+                    reported = dict(LAST_USAGE)
+                    fallback = reported.pop("fallback", False)
+                    add_usage(engine, length, text=text, wait=wait, fallback=fallback, reported=reported)
                 if text:
-                    add_history(text, engine, time.monotonic() - began, length)
+                    add_history(text, engine, wait, length)
             sys.stdout.write(text)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"speak: {exc}\n")

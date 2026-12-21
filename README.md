@@ -10,8 +10,10 @@ app, terminals included. For **GNOME on Wayland or X11**.
   CPU). It takes over when every cloud engine fails, or does everything if you choose it.
 - **Live transcription** (switch in the top-bar menu): the audio streams while you
   speak, the top bar shows the text as it comes, and it is ready right after you stop.
-- **A real GNOME app** with history, engines and models, API keys, vocabulary, a usage
-  page with estimated costs, and a page that compares the engines on your own voice.
+- **A real GNOME app** with history, engines and models, API keys, vocabulary, a
+  statistics page (dictations, minutes, words, estimated cost, tokens and billed minutes
+  per model, a chart per hour, day or week), and a page that compares the engines on
+  your own voice.
   A **top-bar icon** shows what is running.
 
 ## Install
@@ -110,8 +112,10 @@ Settings → Models takes another model name per provider; empty means the defau
 
 Dictated text is kept in `~/.local/state/speak/history.jsonl` (last 200
 entries, mode 0600; "Clear" in the window deletes it). Audio is deleted right
-after transcription. The usage page reads `usage.jsonl` next to it: one line per
-transcription with time, engine and length, no text, kept until you delete it.
+after transcription. The statistics page reads `usage.jsonl` next to it: one line per
+transcription with time, engine, length, word and character counts, the wait after the
+stop press, and what the provider reported (OpenAI and Deepgram: billed seconds; Gemini:
+input and output tokens). It holds no text and is kept until you delete it.
 
 | Environment variable | Default | Meaning |
 |---|---|---|

@@ -114,6 +114,7 @@ class Engine:
         self.final = ""
         self.partial = ""
         self.done = threading.Event()
+        self.usage = {}  # provider-reported, e.g. input/output tokens
         self.error = None
         self.changed = threading.Event()
 
@@ -165,6 +166,8 @@ class Soniox(Engine):
                         partial.append(text)
                 self.partial = "".join(partial)
                 self.changed.set()
+                if isinstance(reply.get("total_audio_proc_ms"), (int, float)):
+                    self.usage["billed_seconds"] = round(reply["total_audio_proc_ms"] / 1000, 1)
                 if (finalized and self.finishing) or reply.get("finished"):
                     self.partial = ""
                     self.done.set()
@@ -239,6 +242,12 @@ class OpenAI(Engine):
                         item = event.get("item_id")
                         self.texts[item] = self.texts.get(item, "") + event.get("delta", "")
                 elif kind == "conversation.item.input_audio_transcription.completed":
+                    usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+                    for field in ("input_tokens", "output_tokens"):
+                        if isinstance(usage.get(field), int):
+                            self.usage[field] = self.usage.get(field, 0) + usage[field]
+                    if usage.get("type") == "duration" and isinstance(usage.get("seconds"), (int, float)):
+                        self.usage["billed_seconds"] = self.usage.get("billed_seconds", 0) + usage["seconds"]
                     with self.lock:
                         self.texts[event.get("item_id")] = event.get("transcript", "")
                         self.pending.discard(event.get("item_id"))
@@ -352,7 +361,7 @@ def main():
     seconds = sent / (2 * RATE)
     name = core.LIVE_MODELS[provider] if model == core.LIVE_MODELS[provider] else model
     if seconds:
-        core.add_usage(name, seconds, "live")
+        core.add_usage(name, seconds, "live", text=text, wait=time.monotonic() - began, reported=engine.usage)
     if text:
         core.add_history(text, name, time.monotonic() - began, seconds)
     preview.unlink(missing_ok=True)
