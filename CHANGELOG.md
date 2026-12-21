@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 (2026-12-22)
+
+- **Asks before long recordings.** From 10 minutes on (Settings → Recordings), a dialog shows length, engine, estimated price
+  and time before anything is transcribed; live transcription stops streaming there, and reminders say that Speak is still
+  recording.
+- **Space before the text.** A dictation that lands right behind a word or a sentence gets the missing space.
+
 ## 1.1.1
 
 - **Fix**: an app that reopened the microphone while you dictated (for example a WhatsApp voice message in Chrome) stayed
@@ -21,10 +28,6 @@ A failed transcription no longer costs you what you said.
 - **Says what is wrong.** No credits left, spending limit reached, key rejected, rate limit, service down or no
   connection: shown next to the engine in Settings with a link to the right page, in the history, and for problems only
   you can fix as a banner and a notification once a day, even when another engine took over.
-- **Asks before long recordings.** From 10 minutes on (Settings → Recordings), a dialog shows length, engine, estimated price
-  and time before anything is transcribed; live transcription stops streaming there, and reminders say that Speak is still
-  recording.
-- **Space before the text.** A dictation that lands right behind a word or a sentence gets the missing space.
 - **Fix**: a history that could not be written (full disk) discarded the finished text.
 - **Fix**: an empty result from live transcription discarded the recording; the file is now transcribed as usual.
 

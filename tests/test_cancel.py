@@ -206,7 +206,11 @@ class CancelTests(unittest.TestCase):
             f"import sys; open({str(self.root / 'asked')!r}, 'w').write(sys.argv[1]); print({answer!r})\n")
         (self.root / "release").touch()
         self.assertEqual(self.speak(), 0)
-        with open(self.clips / "current.wav", "ab") as file:
+        clip = self.clips / "current.wav"
+        deadline = time.monotonic() + 5  # the stand-in recorder writes shortly after the start press returned
+        while (not clip.exists() or clip.stat().st_size < 40000) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with open(clip, "ab") as file:
             file.truncate(120 * 32000)
         self.assertEqual(self.speak(), 0)
         self.assertEqual((self.root / "asked").read_text(), "120")
