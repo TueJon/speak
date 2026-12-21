@@ -491,7 +491,7 @@ class Window(Adw.ApplicationWindow):
         self.history.set_header_suffix(clear)
         self.rows = []
         self.failed = Adw.PreferencesGroup(title="Not transcribed yet", description=(
-            "Every engine failed for these recordings. They are safe on this PC."), visible=False)
+            "No text yet for these recordings. They are safe on this PC."), visible=False)
         self.retry_all = self.button("Try all again", lambda *_: self.transcribe_again(None), "flat")
         self.failed.set_header_suffix(self.retry_all)
         self.failed_rows = []
@@ -562,10 +562,13 @@ class Window(Adw.ApplicationWindow):
         for recording in reversed([r for r in core.recordings() if r["reason"] is not None]):
             clip, seconds = recording["clip"], round(recording["seconds"])
             busy = clip in self.busy or None in self.busy
+            waiting = recording["reason"].startswith("Long recording")
+            if core.is_long(recording["seconds"]):
+                recording["reason"] += f"\n{core.describe(core.estimate(recording['seconds']))}"
             row = Adw.ActionRow(title=f"{recording['time']:%Y-%m-%d %H:%M} · {seconds // 60}:{seconds % 60:02d} min",
                                 subtitle=GLib.markup_escape_text("Transcribing…" if busy else recording["reason"]),
                                 subtitle_lines=3)
-            again = self.small_button("Try again", self.transcribe_again, clip)
+            again = self.small_button("Transcribe" if waiting else "Try again", self.transcribe_again, clip)
             again.set_sensitive(not busy)
             row.add_suffix(again)
             row.add_suffix(self.icon_button("media-playback-start-symbolic", "Play or stop",
@@ -823,6 +826,10 @@ class Window(Adw.ApplicationWindow):
                                    subtitle="Off: the text only goes to the clipboard.")
         self.paste.connect("notify::active", lambda row, _: row.get_active() != core.auto_paste()
                            and core.set_auto_paste(row.get_active()))
+        self.spacing = Adw.SwitchRow(title="Space before the text", active=core.smart_spacing(),
+                                     subtitle="Only where it is missing: behind a word or a sentence at the cursor.")
+        self.spacing.connect("notify::active", lambda row, _: core.save_config(
+            {**core.read_config(), "spacing": "on" if row.get_active() else "off"}))
         self.mute = Adw.SwitchRow(title="Mute other apps while recording", active=core.mute_others(),
                                   subtitle="Calls and other apps hear nothing while you dictate. You still hear them.")
         self.mute.connect("notify::active", lambda row, _: row.get_active() != core.mute_others()
@@ -953,8 +960,9 @@ class Window(Adw.ApplicationWindow):
 
         output = Adw.PreferencesGroup(title="Output")
         output.add(self.paste)
+        output.add(self.spacing)
         output.add(self.mute)
-        output.kept = [self.paste, self.mute]
+        output.kept = [self.paste, self.spacing, self.mute]
         styles = [("classic", "Classic", "The desktop's own sounds"), ("subtle", "Subtle", "Speak's own, short and quieter"),
                   ("off", "Off", "Silent; notifications still show")]
         sounds = Adw.ComboRow(title="Sounds", model=Gtk.StringList.new([t for _, t, _ in styles]))
@@ -1037,7 +1045,16 @@ class Window(Adw.ApplicationWindow):
         self.stored = Adw.ActionRow(title="Stored now")
         self.stored.add_suffix(self.small_button("Open folder", lambda: subprocess.Popen(
             ["xdg-open", str(core.recordings_dir())], start_new_session=True)))
-        for row in (keep, days, self.stored):
+        limits = list(core.CONFIRM_MINUTES)
+        if core.confirm_seconds(config) // 60 not in limits:
+            limits.insert(0, core.confirm_seconds(config) // 60)
+        ask = Adw.ComboRow(title="Ask before transcribing", subtitle="Shows length, cost and time first, in case you "
+                           "forgot to stop. Live transcription stops there too.",
+                           model=Gtk.StringList.new([f"From {m} min" if m else "Never" for m in limits]))
+        ask.set_selected(limits.index(core.confirm_seconds(config) // 60))
+        ask.connect("notify::selected", lambda row, _: core.save_config(
+            {**core.read_config(), "confirm_minutes": str(limits[row.get_selected()])}))
+        for row in (ask, keep, days, self.stored):
             group.add(row)
         self.show_stored()
         return group
@@ -1177,9 +1194,9 @@ class Window(Adw.ApplicationWindow):
             self.state = (state, paste)
             recording = state == "recording"
             self.record.set_label({"recording": "Stop and paste" if paste else "Stop and copy",
-                                   "transcribing": "Transcribing…"}.get(state, "Start dictation"))
-            self.record.set_sensitive(state != "transcribing")
-            self.discard.set_visible(state in ("recording", "transcribing"))
+                                   "transcribing": "Transcribing…", "waiting": "Waiting for your answer"}.get(state, "Start dictation"))
+            self.record.set_sensitive(state not in ("transcribing", "waiting"))
+            self.discard.set_visible(state in ("recording", "transcribing", "waiting"))
             cancel = self.keys.get("cancel")
             self.status.set_label(f"Listening… {cancel} discards it." if recording and cancel else
                                   "Listening…" if recording else

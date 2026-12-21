@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 (2026-12-22)
+
+- **Asks before long recordings.** From 10 minutes on (Settings → Recordings), a dialog shows length, engine, estimated price
+  and time before anything is transcribed; live transcription stops streaming there, and reminders say that Speak is still
+  recording.
+- **Space before the text.** A dictation that lands right behind a word or a sentence gets the missing space.
+
 ## 1.1.1
 
 - **Fix**: an app that reopened the microphone while you dictated (for example a WhatsApp voice message in Chrome) stayed

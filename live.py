@@ -353,10 +353,14 @@ def main():
     source = GrowingWav(wav)
     sent = 0
     shown = None
+    limit = core.confirm_seconds(config) * core.BYTES_PER_SECOND
     while not stop.is_set() and not engine.done.is_set():
         if pcm := source.read():
             engine.send(pcm)
             sent += len(pcm)
+        if limit and sent >= limit:
+            engine.close()
+            raise LiveError("long recording: stopped streaming, speak asks after the stop press")
         if engine.changed.is_set():
             engine.changed.clear()
             if engine.text != shown:

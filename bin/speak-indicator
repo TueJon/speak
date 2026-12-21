@@ -50,6 +50,7 @@ IDLE_ICON = OWN_ICON if os.path.exists(os.path.join(ICON_DIR, OWN_ICON + ".svg")
 VIEW = {
     "recording":    ("media-record-symbolic",    " Recording"),
     "transcribing": ("content-loading-symbolic", " Transcribing…"),
+    "waiting":      ("dialog-question-symbolic", " Your OK?"),
 }
 
 ind = AppInd.Indicator.new("speak", IDLE_ICON, AppInd.IndicatorCategory.APPLICATION_STATUS)
@@ -142,6 +143,27 @@ def sync_failed():
         failed.set_visible(count > 0)
 
 
+_reminded = 0  # length of the running recording at the last reminder, in seconds
+
+
+def remind(state):
+    """A recording that has become long may be a forgotten one: say so then, and each time it has doubled."""
+    global _reminded
+    if state != "recording":
+        _reminded = 0
+        return
+    try:
+        length = core.audio_seconds(core.recordings_dir() / "current.wav")
+        limit = core.confirm_seconds()
+    except ValueError:
+        return
+    if limit and length >= max(limit, 2 * _reminded):
+        _reminded = length
+        stop = f" {_keys['dictate']} stops it." if _keys.get("dictate") else ""
+        subprocess.Popen(["notify-send", "-a", "Speak", "-u", "critical", f"Still recording: {core.duration(length)}",
+                          f"Nothing is transcribed before you say so.{stop}"])
+
+
 _shown = None
 
 
@@ -178,9 +200,10 @@ def poll():
         _shown = panel
         stop = "Stop and paste" if paste.get_active() else "Stop and copy"
         dictate.set_label(label(stop if state == "recording" else "Start dictation", "dictate"))
-        dictate.set_sensitive(state != "transcribing")
+        dictate.set_sensitive(state not in ("transcribing", "waiting"))
         cancel.set_label(label("Discard recording" if state == "recording" else "Cancel transcription", "cancel"))
-        cancel.set_visible(state in ("recording", "transcribing"))
+        cancel.set_visible(state in ("recording", "transcribing", "waiting"))
+    remind(state)
     if state == "recording":
         show_live_text(state)
     return True  # keep the GLib timeout alive
