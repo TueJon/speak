@@ -215,6 +215,18 @@ class CloudTranscriptionTests(unittest.TestCase):
             # bin/speak greps for exactly this.
             self.assertIn('"auto_paste": "off"', transcribe.config_path().read_text())
 
+    def test_mute_others_is_on_until_switched_off(self):
+        with TemporaryDirectory() as directory, patch.dict(
+            "os.environ", {"XDG_CONFIG_HOME": directory}, clear=True,
+        ):
+            self.assertTrue(transcribe.mute_others())
+            transcribe.set_auto_paste(False)
+            transcribe.set_mute_others(False)
+            self.assertFalse(transcribe.mute_others())
+            self.assertFalse(transcribe.auto_paste())
+            # bin/speak greps for exactly this.
+            self.assertIn('"mute_others": "off"', transcribe.config_path().read_text())
+
     def test_shortcuts_are_shown_the_way_people_read_them(self):
         self.assertEqual(transcribe.shortcut_label("<Control><Alt>space"), "Ctrl+Alt+Space")
         self.assertEqual(transcribe.shortcut_label("<Primary><Shift>F5"), "Ctrl+Shift+F5")

@@ -11,6 +11,7 @@ SPEAK_HOME="$HOME/.local/share/speak"
 VENV_PY="$SPEAK_HOME/venv/bin/python"
 TR_SCRIPT="$SPEAK_HOME/transcribe.py"
 LOG="$SPEAK_HOME/last-run.log"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/speak/config.json"
 
 case "${1:-}" in
     ""|cancel|talk) ;;
@@ -47,12 +48,17 @@ play() {
 # indicator. Atomic rename so the poller never reads a partial file.
 state_set() { printf '%s' "$1" > "$STATE.tmp" 2>/dev/null && mv -f "$STATE.tmp" "$STATE" 2>/dev/null || true; }
 
-# Plugins: every executable in hooks.d runs as `<hook> start|stop dictate|talk`
-# right before the microphone opens and right after it closes, e.g. to mute a
-# call. Each gets 3 s; a failing hook is logged and never blocks dictation.
+# Runs right before the microphone opens and right after it closes, as
+# `start|stop dictate|talk`: first the built-in "mute other apps" (stop always
+# runs, so switching it off mid-recording still unmutes), then every executable
+# in hooks.d. Each step gets 3 s; a failure is logged and never blocks dictation.
 HOOK_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/speak/hooks.d"
 run_hooks() {
     local hook
+    if [[ "$1" == stop ]] || ! grep -q '"mute_others": "off"' "$CONFIG" 2>/dev/null; then
+        timeout 3 /usr/bin/python3 "$SPEAK_HOME/mute_mics.py" "$1" </dev/null >>"$RUNDIR/hooks.log" 2>&1 8>&- 9>&- ||
+            printf '%s: mute other apps %s failed\n' "$(date +%T)" "$1" >>"$RUNDIR/hooks.log"
+    fi
     for hook in "$HOOK_DIR"/*; do
         [[ -f "$hook" && -x "$hook" ]] || continue
         timeout 3 "$hook" "$@" </dev/null >>"$RUNDIR/hooks.log" 2>&1 8>&- 9>&- ||
@@ -190,7 +196,7 @@ if [ -f "$PIDFILE" ]; then
         paste=(/usr/bin/python3 "$SPEAK_HOME/press_keys.py" "${SPEAK_PASTE_KEY:-shift+insert}")
     fi
     # Written by transcribe.py's save_config, so the format is fixed.
-    if grep -q '"auto_paste": "off"' "${XDG_CONFIG_HOME:-$HOME/.config}/speak/config.json" 2>/dev/null; then
+    if grep -q '"auto_paste": "off"' "$CONFIG" 2>/dev/null; then
         play "$SND/complete.oga"
         notify "✓ On the clipboard: ${text:0:80}"
         exit 0

@@ -34,7 +34,7 @@ def stream(index, binary, mute=False):
     return {"index": index, "mute": mute, "properties": {"application.process.binary": binary}}
 
 
-class MuteDiscordTests(unittest.TestCase):
+class MuteMicsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
         root = Path(self.tmp.name)
@@ -51,27 +51,27 @@ class MuteDiscordTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def hook(self, action):
-        subprocess.run([sys.executable, str(REPO / "hooks/mute-discord"), action],
+        subprocess.run([sys.executable, str(REPO / "mute_mics.py"), action],
                        env=self.env, check=True, timeout=10)
 
     def mutes(self):
         return {s["index"]: s["mute"] for s in json.loads(self.db.read_text())}
 
-    def test_mutes_only_discord_and_keeps_a_manual_mute(self):
+    def test_mutes_every_open_stream_and_keeps_a_manual_mute(self):
         self.db.write_text(json.dumps([
-            stream(1, "Discord"), stream(2, "ffmpeg"), stream(3, "Discord", mute=True),
-            stream(4, "chrome")]))
+            stream(1, "Discord"), stream(2, "chrome"), stream(3, "Discord", mute=True)]))
         self.hook("start")
-        self.assertEqual(self.mutes(), {1: True, 2: False, 3: True, 4: False})
+        self.assertEqual(self.mutes(), {1: True, 2: True, 3: True})
         self.hook("stop")
-        self.assertEqual(self.mutes(), {1: False, 2: False, 3: True, 4: False})
+        self.assertEqual(self.mutes(), {1: False, 2: False, 3: True})
 
-    def test_stop_without_start_and_without_discord_does_nothing(self):
-        self.db.write_text(json.dumps([stream(1, "Discord", mute=True), stream(2, "firefox")]))
+    def test_stop_without_start_and_without_streams_does_nothing(self):
+        self.db.write_text(json.dumps([stream(1, "Discord", mute=True)]))
         self.hook("stop")
+        self.db.write_text(json.dumps([]))
         self.hook("start")
         self.hook("stop")
-        self.assertEqual(self.mutes(), {1: True, 2: False})
+        self.assertEqual(self.mutes(), {})
 
     def test_reused_index_of_another_program_is_not_unmuted(self):
         self.db.write_text(json.dumps([stream(1, "Discord")]))
@@ -90,6 +90,9 @@ class WrapperHookTests(unittest.TestCase):
             venv_bin.mkdir(parents=True)
             (venv_bin / "python").write_text("#!/bin/sh\nexit 0\n")
             (venv_bin / "python").chmod(0o755)
+            events = root / "events"
+            (app / "mute_mics.py").write_text(
+                f"import sys\nopen({str(events)!r}, 'a').write('mute ' + sys.argv[1] + '\\n')\n")
             wrapper = root / "speak"
             wrapper.write_text((REPO / "bin/speak").read_text().replace(
                 "$HOME/.local/share/speak", str(app)))
@@ -107,7 +110,6 @@ class WrapperHookTests(unittest.TestCase):
                 "paplay() { :; }\n")
             hooks = root / "config" / "speak" / "hooks.d"
             hooks.mkdir(parents=True)
-            events = root / "events"
             (hooks / "10-record").write_text(f'#!/bin/sh\necho "$*" >> {events}\n')
             (hooks / "20-broken").write_text("#!/bin/sh\nexit 1\n")
             (hooks / "30-not-executable").write_text(f"#!/bin/sh\necho bad >> {events}\n")
@@ -119,9 +121,16 @@ class WrapperHookTests(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(root / "config"),
             }
             subprocess.run(["bash", str(wrapper)], env=env, check=True, timeout=10)
-            self.assertEqual(events.read_text(), "start dictate\n")
+            self.assertEqual(events.read_text(), "mute start\nstart dictate\n")
             subprocess.run(["bash", str(wrapper), "cancel"], env=env, check=True, timeout=10)
-            self.assertEqual(events.read_text(), "start dictate\nstop dictate\n")
+            self.assertEqual(events.read_text(), "mute start\nstart dictate\nmute stop\nstop dictate\n")
+            # Switched off: nothing is muted, but stop still runs and undoes an earlier mute.
+            events.unlink()
+            config = root / "config" / "speak" / "config.json"
+            config.write_text('{"mute_others": "off"}')
+            subprocess.run(["bash", str(wrapper)], env=env, check=True, timeout=10)
+            subprocess.run(["bash", str(wrapper), "cancel"], env=env, check=True, timeout=10)
+            self.assertEqual(events.read_text(), "start dictate\nmute stop\nstop dictate\n")
             log = (root / "run" / "speak" / "hooks.log").read_text()
             self.assertIn("20-broken start dictate failed", log)
 

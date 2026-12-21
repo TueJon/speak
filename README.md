@@ -43,23 +43,26 @@ or in Settings → Keyboard; the top-bar menu and the window show the current on
 "Paste automatically" in the top-bar menu or in Settings turns the paste off; the
 text then only goes to the clipboard.
 
+**Mute other apps while recording** (on by default, same places): while you dictate
+or talk to the Workbench, every other app that has the microphone open, such as
+Discord, a browser call or a recorder, hears silence, and you still hear them. speak
+mutes those apps' own audio streams, like the per-app mute in the sound settings, and
+unmutes exactly those afterwards; the microphone itself is not touched, so speak still
+hears you. Apps show no mute icon, a mute you set yourself is kept, and an app that
+opens the microphone during the recording is not muted.
+
 ## Plugins
 
 Every executable in `~/.config/speak/hooks.d/` runs as `<plugin> start dictate` right
 before the microphone opens and `<plugin> stop dictate` right after it closes (`talk` for
-Workbench talk). Plugins run in name order, get 3 seconds each, and a failing one is only
-logged to `$XDG_RUNTIME_DIR/speak/hooks.log`.
-
-Bundled plugins are installed to `~/.local/share/speak/hooks/`:
-
-| Plugin | What it does |
-|---|---|
-| `mute-discord` | Mutes Discord's microphone while you dictate: the voice channel hears nothing, you still hear it. Only Discord's own audio stream is muted, so Discord's mute icon stays as it is, and a mute you set yourself is kept. Works for Discord, Vesktop, WebCord and Legcord, not for Discord in a browser. |
+Workbench talk), for example to pause music. Plugins run in name order after the
+built-in mute, get 3 seconds each, and a failing one is only logged to
+`$XDG_RUNTIME_DIR/speak/hooks.log`.
 
 ```bash
 mkdir -p ~/.config/speak/hooks.d
-ln -s ~/.local/share/speak/hooks/mute-discord ~/.config/speak/hooks.d/   # on
-rm ~/.config/speak/hooks.d/mute-discord                                     # off
+printf '#!/bin/sh\n[ "$1" != start ] || playerctl pause\n' > ~/.config/speak/hooks.d/pause-music
+chmod +x ~/.config/speak/hooks.d/pause-music
 ```
 
 ## Cloud engines
@@ -117,7 +120,7 @@ points are noise. Use the Compare page for your own voice.
 ## How it works
 
 ```
-speak            toggle: ffmpeg records -> transcribe.py -> clipboard -> Shift+Insert
+speak            toggle: mute_mics.py + plugins -> ffmpeg records -> transcribe.py -> clipboard -> Shift+Insert
 speak-indicator  top-bar icon, polls the state file
 speak-app        window, runs the same commands and reads the same files
 transcribe.py              cloud engines, local model server, history, comparison
