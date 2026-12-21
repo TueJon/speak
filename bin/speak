@@ -1,42 +1,42 @@
 #!/usr/bin/env bash
 # Toggle voice dictation: 1st press = start recording, 2nd press = stop,
 # transcribe, and paste at the cursor (Wayland or X11).
-#   whisper-dictate          toggle dictation (bind this to a shortcut)
-#   whisper-dictate cancel   stop recording and throw the clip away
-#   whisper-dictate talk     start or end a spoken Workbench conversation
-#   whisper-dictate app      open the window
+#   speak          toggle dictation (bind this to a shortcut)
+#   speak cancel   stop recording and throw the clip away
+#   speak talk     start or end a spoken Workbench conversation
+#   speak app      open the window
 set -euo pipefail
 
-WD_HOME="$HOME/.local/share/whisper-dictate"
-VENV_PY="$WD_HOME/venv/bin/python"
-TR_SCRIPT="$WD_HOME/transcribe.py"
-LOG="$WD_HOME/last-run.log"
+SPEAK_HOME="$HOME/.local/share/speak"
+VENV_PY="$SPEAK_HOME/venv/bin/python"
+TR_SCRIPT="$SPEAK_HOME/transcribe.py"
+LOG="$SPEAK_HOME/last-run.log"
 
 case "${1:-}" in
     ""|cancel|talk) ;;
-    app) exec "$HOME/.local/bin/whisper-dictate-app" ;;
+    app) exec "$HOME/.local/bin/speak-app" ;;
     *) exec "$VENV_PY" "$TR_SCRIPT" "$@" ;;
 esac
 
 umask 077
 if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-    RUNDIR="$XDG_RUNTIME_DIR/whisper-dictate"
+    RUNDIR="$XDG_RUNTIME_DIR/speak"
 else
-    RUNDIR="/tmp/whisper-dictate-$(id -u)"
+    RUNDIR="/tmp/speak-$(id -u)"
 fi
 mkdir -p "$RUNDIR"
 if [[ ! -O "$RUNDIR" || -L "$RUNDIR" ]]; then
-    printf 'Whisper Dictate runtime directory is unsafe: %s\n' "$RUNDIR" >&2
+    printf 'Speak runtime directory is unsafe: %s\n' "$RUNDIR" >&2
     exit 1
 fi
 chmod 700 "$RUNDIR"
 WAV="$RUNDIR/rec.wav"
 PIDFILE="$RUNDIR/rec.pid"
 LOCK="$RUNDIR/state.lock"
-STATE="$RUNDIR/state"          # one word, read by whisper-dictate-indicator
+STATE="$RUNDIR/state"          # one word, read by speak-indicator
 
 SND="/usr/share/sounds/freedesktop/stereo"
-notify() { notify-send -a "Whisper Dictate" -t "${2:-3000}" "🎙 Whisper Dictate" "$1" >/dev/null 2>&1 || true; }
+notify() { notify-send -a "Speak" -t "${2:-3000}" "🎙 Speak" "$1" >/dev/null 2>&1 || true; }
 # 9>&- : never let the backgrounded player inherit (and pin) the lock fd.
 play() {
     if [[ -f "$1" ]]; then
@@ -50,7 +50,7 @@ state_set() { printf '%s' "$1" > "$STATE.tmp" 2>/dev/null && mv -f "$STATE.tmp" 
 # Plugins: every executable in hooks.d runs as `<hook> start|stop dictate|talk`
 # right before the microphone opens and right after it closes, e.g. to mute a
 # call. Each gets 3 s; a failing hook is logged and never blocks dictation.
-HOOK_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/whisper-dictate/hooks.d"
+HOOK_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/speak/hooks.d"
 run_hooks() {
     local hook
     for hook in "$HOOK_DIR"/*; do
@@ -84,7 +84,7 @@ if [[ "${1:-}" == talk ]]; then
         kill -TERM "$(cat "$TALK_PID")"
         exit 0
     fi
-    WB_VOICE="${WD_WB_VOICE:-$HOME/workbench/bin/wb-voice}"
+    WB_VOICE="${SPEAK_WB_VOICE:-$HOME/workbench/bin/wb-voice}"
     if [[ ! -x "$WB_VOICE" ]]; then notify "wb-voice not found: $WB_VOICE"; exit 1; fi
     if [[ -f "$PIDFILE" ]]; then notify "Finish the dictation first."; exit 0; fi
     # A desktop session has no nvm on PATH, but wb-voice needs codex and uv.
@@ -92,7 +92,7 @@ if [[ "${1:-}" == talk ]]; then
     export PATH="$HOME/.local/bin:$PATH${codex:+:$(dirname "$codex")}"
     run_hooks start talk
     (
-        "$WB_VOICE" ${WD_WB_VOICE_ARGS:-} </dev/null >"$RUNDIR/talk.log" 2>&1 8>&- &
+        "$WB_VOICE" ${SPEAK_WB_VOICE_ARGS:-} </dev/null >"$RUNDIR/talk.log" 2>&1 8>&- &
         child=$!
         echo "$child" > "$TALK_PID"
         exec 8>&-
@@ -161,7 +161,7 @@ if [ -f "$PIDFILE" ]; then
         exit 0
     fi
 
-    if ! text="$(WD_DESKTOP=1 "$VENV_PY" "$TR_SCRIPT" "$WAV" 2>"$LOG")"; then
+    if ! text="$(SPEAK_DESKTOP=1 "$VENV_PY" "$TR_SCRIPT" "$WAV" 2>"$LOG")"; then
         rm -f "$WAV"
         notify "Transcription failed — see $LOG"
         exit 1
@@ -180,17 +180,17 @@ if [ -f "$PIDFILE" ]; then
             notify "Clipboard failed — see $LOG"
             exit 1
         fi
-        paste=(xdotool key --clearmodifiers "${WD_PASTE_KEY:-shift+Insert}")
+        paste=(xdotool key --clearmodifiers "${SPEAK_PASTE_KEY:-shift+Insert}")
     else
         if ! printf '%s' "$text" | wl-copy 9>&- 2>>"$LOG" ||
             ! printf '%s' "$text" | wl-copy --primary 9>&- 2>>"$LOG"; then
             notify "Clipboard failed — see $LOG"
             exit 1
         fi
-        paste=(/usr/bin/python3 "$WD_HOME/press_keys.py" "${WD_PASTE_KEY:-shift+insert}")
+        paste=(/usr/bin/python3 "$SPEAK_HOME/press_keys.py" "${SPEAK_PASTE_KEY:-shift+insert}")
     fi
     # Written by transcribe.py's save_config, so the format is fixed.
-    if grep -q '"auto_paste": "off"' "${XDG_CONFIG_HOME:-$HOME/.config}/whisper-dictate/config.json" 2>/dev/null; then
+    if grep -q '"auto_paste": "off"' "${XDG_CONFIG_HOME:-$HOME/.config}/speak/config.json" 2>/dev/null; then
         play "$SND/complete.oga"
         notify "✓ On the clipboard: ${text:0:80}"
         exit 0

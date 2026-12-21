@@ -17,12 +17,12 @@ class ToggleTests(unittest.TestCase):
             root = Path(directory)
             app = root / "app"
             runtime = root / "runtime"
-            state = runtime / "whisper-dictate"
+            state = runtime / "speak"
             app.mkdir()
-            wrapper = root / "whisper-dictate"
+            wrapper = root / "speak"
             wrapper.write_text(
-                (REPO / "bin/whisper-dictate").read_text().replace(
-                    '$HOME/.local/share/whisper-dictate', str(app)
+                (REPO / "bin/speak").read_text().replace(
+                    '$HOME/.local/share/speak', str(app)
                 )
             )
             recorder = root / "recorder.py"
@@ -36,13 +36,13 @@ class ToggleTests(unittest.TestCase):
             hooks = root / "hooks.bash"
             hooks.write_text(
                 "ffmpeg() {\n"
-                "    printf '%s' \"$BASHPID\" > \"$WD_TEST_ROOT/pre-exec.tmp\"\n"
-                "    mv \"$WD_TEST_ROOT/pre-exec.tmp\" \"$WD_TEST_ROOT/pre-exec\"\n"
-                "    while [[ ! -f \"$WD_TEST_ROOT/release\" ]]; do sleep 0.01; done\n"
-                "    exec -a ffmpeg \"$WD_TEST_PYTHON\" \"$WD_TEST_ROOT/recorder.py\" \"$@\"\n"
+                "    printf '%s' \"$BASHPID\" > \"$SPEAK_TEST_ROOT/pre-exec.tmp\"\n"
+                "    mv \"$SPEAK_TEST_ROOT/pre-exec.tmp\" \"$SPEAK_TEST_ROOT/pre-exec\"\n"
+                "    while [[ ! -f \"$SPEAK_TEST_ROOT/release\" ]]; do sleep 0.01; done\n"
+                "    exec -a ffmpeg \"$SPEAK_TEST_PYTHON\" \"$SPEAK_TEST_ROOT/recorder.py\" \"$@\"\n"
                 "}\n"
                 "flock() {\n"
-                "    if [[ $1 == -w ]]; then touch \"$WD_TEST_ROOT/stop-waiting\"; fi\n"
+                "    if [[ $1 == -w ]]; then touch \"$SPEAK_TEST_ROOT/stop-waiting\"; fi\n"
                 "    command flock \"$@\"\n"
                 "}\n"
                 "notify-send() { :; }\n"
@@ -54,8 +54,8 @@ class ToggleTests(unittest.TestCase):
             python.write_text("#!/bin/sh\nexit 0\n")
             python.chmod(0o755)
             env = os.environ | {
-                "BASH_ENV": str(hooks), "WD_TEST_ROOT": str(root),
-                "WD_TEST_PYTHON": sys.executable, "XDG_RUNTIME_DIR": str(runtime),
+                "BASH_ENV": str(hooks), "SPEAK_TEST_ROOT": str(root),
+                "SPEAK_TEST_PYTHON": sys.executable, "XDG_RUNTIME_DIR": str(runtime),
             }
 
             def wait_for(path):

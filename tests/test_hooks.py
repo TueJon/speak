@@ -90,9 +90,9 @@ class WrapperHookTests(unittest.TestCase):
             venv_bin.mkdir(parents=True)
             (venv_bin / "python").write_text("#!/bin/sh\nexit 0\n")
             (venv_bin / "python").chmod(0o755)
-            wrapper = root / "whisper-dictate"
-            wrapper.write_text((REPO / "bin/whisper-dictate").read_text().replace(
-                "$HOME/.local/share/whisper-dictate", str(app)))
+            wrapper = root / "speak"
+            wrapper.write_text((REPO / "bin/speak").read_text().replace(
+                "$HOME/.local/share/speak", str(app)))
             recorder = root / "recorder.py"
             recorder.write_text(
                 "import signal, sys, time\n"
@@ -102,10 +102,10 @@ class WrapperHookTests(unittest.TestCase):
                 "while True: time.sleep(0.1)\n")
             shims = root / "shims.bash"
             shims.write_text(
-                'ffmpeg() { exec -a ffmpeg "$WD_TEST_PYTHON" "$WD_TEST_ROOT/recorder.py" "$@"; }\n'
+                'ffmpeg() { exec -a ffmpeg "$SPEAK_TEST_PYTHON" "$SPEAK_TEST_ROOT/recorder.py" "$@"; }\n'
                 "notify-send() { :; }\n"
                 "paplay() { :; }\n")
-            hooks = root / "config" / "whisper-dictate" / "hooks.d"
+            hooks = root / "config" / "speak" / "hooks.d"
             hooks.mkdir(parents=True)
             events = root / "events"
             (hooks / "10-record").write_text(f'#!/bin/sh\necho "$*" >> {events}\n')
@@ -114,15 +114,15 @@ class WrapperHookTests(unittest.TestCase):
             for name in ("10-record", "20-broken"):
                 (hooks / name).chmod(0o755)
             env = os.environ | {
-                "BASH_ENV": str(shims), "WD_TEST_ROOT": str(root),
-                "WD_TEST_PYTHON": sys.executable, "XDG_RUNTIME_DIR": str(root / "run"),
+                "BASH_ENV": str(shims), "SPEAK_TEST_ROOT": str(root),
+                "SPEAK_TEST_PYTHON": sys.executable, "XDG_RUNTIME_DIR": str(root / "run"),
                 "XDG_CONFIG_HOME": str(root / "config"),
             }
             subprocess.run(["bash", str(wrapper)], env=env, check=True, timeout=10)
             self.assertEqual(events.read_text(), "start dictate\n")
             subprocess.run(["bash", str(wrapper), "cancel"], env=env, check=True, timeout=10)
             self.assertEqual(events.read_text(), "start dictate\nstop dictate\n")
-            log = (root / "run" / "whisper-dictate" / "hooks.log").read_text()
+            log = (root / "run" / "speak" / "hooks.log").read_text()
             self.assertIn("20-broken start dictate failed", log)
 
 

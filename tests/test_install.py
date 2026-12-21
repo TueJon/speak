@@ -20,14 +20,14 @@ class InstallTests(unittest.TestCase):
             install = root / "install.sh"
             install.write_text(
                 (REPO / "install.sh").read_text()
-                .replace('WD_HOME="$HOME/.local/share/whisper-dictate"', f'WD_HOME="{app}"')
+                .replace('SPEAK_HOME="$HOME/.local/share/speak"', f'SPEAK_HOME="{app}"')
                 .replace('BIN_DIR="$HOME/.local/bin"', f'BIN_DIR="{bin_dir}"')
-                .replace('AUTO="$HOME/.config/autostart/whisper-dictate-indicator.desktop"',
-                         f'AUTO="{root}/autostart/whisper-dictate-indicator.desktop"')
+                .replace('AUTO="$HOME/.config/autostart/speak-indicator.desktop"',
+                         f'AUTO="{root}/autostart/speak-indicator.desktop"')
             )
             for name in ("transcribe.py", "press_keys.py", "requirements.txt", "vocabulary.example.txt"):
                 (root / name).symlink_to(REPO / name)
-            for program in ("whisper-dictate", "whisper-dictate-indicator", "whisper-dictate-app"):
+            for program in ("speak", "speak-indicator", "speak-app"):
                 (bin_dir / program).symlink_to(REPO / "bin" / program)
 
             def stub(path, command):
@@ -35,14 +35,15 @@ class InstallTests(unittest.TestCase):
                 path.chmod(0o755)
 
             stub(venv_bin / "python", "exit 0")
-            stub(venv_bin / "pip", 'printf "%s\\n" "$*" >> "$WD_TEST_LOG"')
+            stub(venv_bin / "pip", 'printf "%s\\n" "$*" >> "$SPEAK_TEST_LOG"')
             for program in ("dpkg", "setsid", "gnome-extensions", "pkill"):
                 stub(bin_dir / program, "exit 0")
 
             env = os.environ | {
-                "PATH": f'{bin_dir}:{os.environ["PATH"]}', "WD_TEST_LOG": str(root / "pip.log"),
+                "PATH": f'{bin_dir}:{os.environ["PATH"]}', "SPEAK_TEST_LOG": str(root / "pip.log"),
                 "XDG_SESSION_TYPE": "x11", "XDG_CURRENT_DESKTOP": "",
                 "XDG_CONFIG_HOME": str(root / "config"), "XDG_DATA_HOME": str(root / "data"),
+                "HOME": str(root / "home"), "XDG_STATE_HOME": str(root / "state"),
             }
 
             def run(*args):
@@ -52,7 +53,7 @@ class InstallTests(unittest.TestCase):
 
             self.assertIn("install -q -r", run("--cpu", "--no-model"))
             self.assertTrue((app / "local-cpu").exists())
-            vocabulary = root / "config/whisper-dictate/vocabulary.txt"
+            vocabulary = root / "config/speak/vocabulary.txt"
             vocabulary.write_text("Mein Begriff\n")
             run("--update")
             self.assertTrue((app / "local-cpu").exists())
@@ -61,4 +62,65 @@ class InstallTests(unittest.TestCase):
             run("--gpu", "--no-model")
             self.assertFalse((app / "local-cpu").exists())
             self.assertEqual(vocabulary.read_text(), "Mein Begriff\n")
-            self.assertTrue((root / "data/applications/at.jonastuechler.WhisperDictate.desktop").exists())
+            self.assertTrue((root / "data/applications/at.jonastuechler.Speak.desktop").exists())
+
+    def test_update_moves_an_install_under_the_old_name(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "home"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            checkout = root / "checkout"
+            checkout.mkdir()
+            install = checkout / "install.sh"
+            install.write_text(
+                (REPO / "install.sh").read_text()
+                .replace('BIN_DIR="$HOME/.local/bin"', f'BIN_DIR="{bin_dir}"'))
+            for name in ("transcribe.py", "press_keys.py", "requirements.txt", "vocabulary.example.txt",
+                         "bin", "hooks"):
+                (checkout / name).symlink_to(REPO / name)
+            old = home / ".local/share/whisper-dictate"
+            (old / "venv/bin").mkdir(parents=True)
+            (old / "models").mkdir()
+            (old / "models/model.gguf").write_text("weights")
+            (old / "hooks").mkdir()
+            (old / "hooks/mute-discord").write_text("old")
+            (old / "venv/bin/python").write_text("#!/bin/sh\nexit 0\n")
+            (old / "venv/bin/pip").write_text(f"#!{old}/venv/bin/python\n")
+            for script in ("python", "pip"):
+                (old / "venv/bin" / script).chmod(0o755)
+            config = home / ".config/whisper-dictate"
+            (config / "hooks.d").mkdir(parents=True)
+            (config / "config.json").write_text("{}")
+            (config / "hooks.d/mute-discord").symlink_to(old / "hooks/mute-discord")
+            state = home / ".local/state/whisper-dictate"
+            state.mkdir(parents=True)
+            (state / "history.jsonl").write_text("{}\n")
+            for program in ("whisper-dictate", "whisper-dictate-indicator", "whisper-dictate-app"):
+                (bin_dir / program).write_text("old")
+            autostart = home / ".config/autostart/whisper-dictate-indicator.desktop"
+            autostart.parent.mkdir(parents=True)
+            autostart.write_text("old")
+            for program in ("speak", "setsid", "pkill"):
+                (bin_dir / program).write_text("#!/bin/sh\nexit 0\n")
+                (bin_dir / program).chmod(0o755)
+            env = os.environ | {"HOME": str(home), "PATH": f'{bin_dir}:{os.environ["PATH"]}',
+                                "XDG_CURRENT_DESKTOP": ""}
+            for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+                env.pop(key, None)
+            subprocess.run(["bash", str(install), "--update"], env=env, check=True,
+                           capture_output=True, timeout=10)
+
+            new = home / ".local/share/speak"
+            self.assertFalse(old.exists())
+            self.assertEqual((new / "models/model.gguf").read_text(), "weights")
+            self.assertEqual((new / "venv/bin/pip").read_text(), f"#!{new}/venv/bin/python\n")
+            self.assertEqual((home / ".config/speak/config.json").read_text(), "{}")
+            self.assertEqual(os.readlink(home / ".config/speak/hooks.d/mute-discord"),
+                             str(new / "hooks/mute-discord"))
+            self.assertNotEqual((new / "hooks/mute-discord").read_text(), "old")
+            self.assertEqual((home / ".local/state/speak/history.jsonl").read_text(), "{}\n")
+            self.assertFalse(any((bin_dir / p).exists() for p in
+                                 ("whisper-dictate", "whisper-dictate-indicator", "whisper-dictate-app")))
+            self.assertFalse(autostart.exists())
+            self.assertTrue((bin_dir / "speak-indicator").exists())
