@@ -70,6 +70,7 @@ def add(label, *args):
 
 dictate = add("Start dictation", [])
 cancel = add("Discard", ["cancel"])
+failed = add("", ["app"])  # recordings no engine could transcribe
 menu.append(Gtk.SeparatorMenuItem())
 paste = Gtk.CheckMenuItem(label="Paste automatically", active=core.auto_paste())
 paste.connect("toggled", lambda item: item.get_active() != core.auto_paste() and core.set_auto_paste(item.get_active()))
@@ -84,7 +85,9 @@ add("Open Speak", ["app"])
 add("Hide this icon").connect("activate", lambda *_: Gtk.main_quit())
 menu.show_all()
 cancel.hide()
+failed.hide()
 ind.set_menu(menu)
+subprocess.Popen([BIN, "recover"], start_new_session=True)  # e.g. a recording cut off by a reboot
 ind.set_status(AppInd.IndicatorStatus.ACTIVE)
 
 _last = object()  # sentinel so the first poll always applies
@@ -122,6 +125,23 @@ def sync_config():
             pass  # a broken config must not stop the icon
 
 
+_clips_stamp = None
+
+
+def sync_failed():
+    """Show how many recordings wait to be transcribed."""
+    global _clips_stamp
+    try:
+        stamp = core.recordings_dir().stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    if stamp != _clips_stamp:
+        _clips_stamp = stamp
+        count = sum(r["reason"] is not None for r in core.recordings())
+        failed.set_label(f"{count} recording{'s' if count > 1 else ''} not transcribed…")
+        failed.set_visible(count > 0)
+
+
 _shown = None
 
 
@@ -144,6 +164,7 @@ def show_live_text(state):
 def poll():
     global _last, _shown
     sync_config()
+    sync_failed()
     try:
         with open(STATE) as fh:
             state = fh.read().strip()

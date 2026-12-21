@@ -9,6 +9,7 @@ from datetime import datetime
 import fcntl
 from getpass import getpass
 from http.client import HTTPException
+import io
 import json
 import os
 from pathlib import Path
@@ -45,9 +46,12 @@ LOCAL_MODEL_URL = ("https://huggingface.co/handy-computer/cohere-transcribe-2.0-
                    + LOCAL_MODEL)
 LOCAL_MODEL_BYTES = 2_352_361_856
 LOCAL_IDLE_SECONDS = 600  # the model server then exits and frees the GPU memory
-CLOUD_MAX_SECONDS = 600   # longer recordings stay on this machine
-CLOUD_MAX_BYTES = CLOUD_MAX_SECONDS * 32_000  # the recorder writes 32 KB/s
-TOO_LONG = f"recording is longer than {CLOUD_MAX_SECONDS // 60} minutes"
+BYTES_PER_SECOND = 32_000  # what the recorder writes
+# The longest clip each provider takes: OpenAI 25 MB per file, Gemini 20 MB per request (base64 adds a third),
+# Soniox 5 hours. The others allow gigabytes; the same 5 hours are plenty.
+MAX_SECONDS = {"openai": 12 * 60, "gemini": 7 * 60, "elevenlabs": 5 * 3600, "soniox": 5 * 3600, "deepgram": 5 * 3600}
+RETRY_AFTER = 2           # seconds before the second round, if there is no local model to turn to
+KEEP_EMPTY_SECONDS = 10   # a longer clip without any recognized text is kept, a shorter one is a false start
 CONNECT_SECONDS = 3
 OFFLINE_AFTER = 2         # unreachable providers in a row; then this PC is offline
 SILENT_PEAK = 100         # of 32768; below this the microphone delivered nothing
@@ -60,11 +64,90 @@ LAST_USAGE = {}
 
 
 class CloudError(Exception):
-    pass
+    """What went wrong, in words for the user. `kind` is one of PROBLEMS, or "" for anything else."""
+
+    def __init__(self, message, kind=""):
+        super().__init__(message)
+        self.kind = kind
+
+    @property
+    def passing(self):
+        """May work again in a moment."""
+        return self.kind in ("rate", "down", "network")
 
 
 class Unreachable(CloudError):
-    pass
+    def __init__(self, message):
+        super().__init__(message, "network")
+
+
+PROVIDER_NAMES = {"openai": "OpenAI", "gemini": "Gemini", "elevenlabs": "ElevenLabs", "soniox": "Soniox",
+                  "deepgram": "Deepgram"}
+PROBLEMS = {"credits": "no credits left", "limit": "spending limit reached", "key": "the API key was rejected",
+            "model": "the model is not available", "rate": "rate limit reached",
+            "down": "the service is down or overloaded", "network": "no connection"}
+NEEDS_USER = ("credits", "limit", "key", "model")  # these do not go away by waiting
+
+
+def error_codes(body):
+    """The machine-readable codes in a provider's error reply, lower case. Never its message: that can
+    contain parts of the request."""
+    try:
+        reply = json.loads(body)
+    except (ValueError, UnicodeError):
+        return set()
+    found = set()
+
+    def collect(value):
+        if isinstance(value, dict):
+            for name, item in value.items():
+                if name in ("code", "type", "status", "reason", "err_code", "error_type") and isinstance(item, str):
+                    if len(item) <= 60 and item.replace("_", "").isalnum():
+                        found.add(item.lower())
+                elif name in ("error", "detail", "details"):
+                    collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    collect(reply)
+    return found
+
+
+def problem_kind(status, codes=()):
+    """Sort an error by its code first: OpenAI reports an empty balance as 429 like a rate limit, ElevenLabs
+    and Gemini a wrong key as 400."""
+    def has(*parts):
+        return any(part in code for code in codes for part in parts)
+
+    if has("budget_exhausted", "spend_limit", "usage_limit"):
+        return "limit"
+    if status == 402 or has("balance_exhausted", "insufficient_quota", "insufficient_credits", "quota_exceeded",
+                            "payment_required"):
+        return "credits"
+    if has("api_key", "authentication", "unauthenticated", "invalid_auth") or status in (401, 403):
+        return "key"
+    if status == 404 or has("model_not_found"):
+        return "model"
+    if status == 429:
+        return "rate"
+    if status == 408 or status >= 500:
+        return "down"
+    return ""
+
+
+def http_problem(status, body=b"", provider=""):
+    kind = problem_kind(status, error_codes(body))
+    if not kind:
+        return CloudError(f"HTTP {status}")
+    words = PROBLEMS[kind]
+    if kind == "rate" and provider == "gemini":
+        words = "rate or spending limit reached"  # Google reports both the same way
+    return CloudError(f"{words} (HTTP {status})", kind)
+
+
+class NotTranscribed(ValueError):
+    """Every engine failed. The recording is still there: bin/speak keeps it, --retry tries again."""
 
 
 class NoRedirects(HTTPRedirectHandler):
@@ -101,6 +184,13 @@ def shortcuts():
     return found
 
 
+# Where to look when a provider has a problem.
+BILLING_PAGES = {"openai": "https://platform.openai.com/settings/organization/billing/overview",
+                 "gemini": "https://aistudio.google.com/usage", "elevenlabs": "https://elevenlabs.io/app/subscription",
+                 "soniox": "https://console.soniox.com", "deepgram": "https://console.deepgram.com"}
+STATUS_PAGES = {"openai": "https://status.openai.com", "gemini": "https://aistudio.google.com/status",
+                "elevenlabs": "https://status.elevenlabs.io", "soniox": "https://status.soniox.com",
+                "deepgram": "https://status.deepgram.com"}
 # Where to get a key, for the setup assistant and Settings.
 KEY_PAGES = {"openai": "https://platform.openai.com/api-keys", "gemini": "https://aistudio.google.com/apikey",
              "elevenlabs": "https://elevenlabs.io/app/settings/api-keys", "soniox": "https://console.soniox.com",
@@ -229,7 +319,9 @@ def check_key(provider, config=None):
     try:
         post_json(url, headers, None, 10, method="GET")
     except CloudError as exc:
+        note_problem(provider, exc, desktop=False)
         return str(exc)
+    clear_problem(provider, ("key", "network", "down"))  # a working key says nothing about credits
     return None
 
 
@@ -297,6 +389,162 @@ def set_mute_others(enabled):
     save_config({**read_config(), "mute_others": "on" if enabled else "off"})
 
 
+# ---- Provider problems --------------------------------------------------------------------
+# The last problem of each provider, until it works again: the window shows it, a notification says it once a day.
+def problems_path():
+    return history_path().with_name("problems.json")
+
+
+def read_problems():
+    """{provider: {kind, text, time}} worth showing: what needs the user for a week, a hiccup for an hour."""
+    try:
+        stored = json.loads(problems_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    current = {}
+    for provider, problem in stored.items() if isinstance(stored, dict) else ():
+        if provider in PROVIDER_NAMES and isinstance(problem, dict) and problem.get("kind") in PROBLEMS \
+                and isinstance(problem.get("time"), (int, float)):
+            if time.time() - problem["time"] < (7 * 86400 if problem.get("kind") in NEEDS_USER else 3600):
+                current[provider] = problem
+    return current
+
+
+def notify(title, body):
+    try:
+        subprocess.run(["notify-send", "-a", "Speak", title, body], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=1, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def note_problem(provider, exc, desktop=None):
+    """Remember what is wrong with a provider. What only the user can fix is also said once a day, even if
+    another engine did the job: otherwise an empty balance stays unnoticed."""
+    kind = getattr(exc, "kind", "")
+    if not kind:
+        return
+    try:
+        known = read_problems()
+        before = known.get(provider, {})
+        told = before.get("told", 0) if before.get("kind") == kind else 0
+        tell = kind in NEEDS_USER and time.time() - told > 86400
+        known[provider] = {"kind": kind, "text": str(exc), "time": time.time(), "told": time.time() if tell else told}
+        write_private(problems_path(), json.dumps(known) + "\n")
+    except OSError:
+        return
+    if tell and (os.environ.get("SPEAK_DESKTOP") == "1" if desktop is None else desktop):
+        notify(f"{PROVIDER_NAMES[provider]}: {PROBLEMS[kind]}",
+               "Speak uses your other engines until this is fixed. Open Speak → Settings → Engine.")
+
+
+def clear_problem(provider, kinds=tuple(PROBLEMS)):
+    try:
+        known = read_problems()
+        if known.get(provider, {}).get("kind") in kinds:
+            del known[provider]
+            write_private(problems_path(), json.dumps(known) + "\n")
+    except OSError:
+        pass
+
+
+# ---- Recordings --------------------------------------------------------------------------
+# bin/speak records to recordings/current.wav (on disk, so a crash or a reboot does not take it along) and
+# renames it to <clip>.wav when it is kept. A <clip>.txt next to it says why it was not transcribed.
+KEEP_MODES = ("failed", "all")
+KEEP_DAYS = (1, 7, 30, 90, 0)  # 0: until deleted by hand
+
+
+def recordings_dir():
+    return history_path().with_name("recordings")
+
+
+def keep_mode(config=None):
+    config = read_config() if config is None else config
+    mode = config.get("keep_recordings", "failed")
+    return mode if mode in KEEP_MODES else "failed"
+
+
+def keep_days(config=None):
+    config = read_config() if config is None else config
+    value = config.get("keep_days", "30")
+    return int(value) if value.isdecimal() else 30
+
+
+def clip_path(clip):
+    """The recording with this name, or None. Names come from history entries, so never leave the folder."""
+    if not isinstance(clip, str) or not clip or not all(c.isalnum() or c in "-_" for c in clip) or clip == "current":
+        return None
+    path = recordings_dir() / f"{clip}.wav"
+    return path if path.is_file() else None
+
+
+def recordings():
+    """The kept recordings, oldest first: clip, path, time, seconds, bytes, and reason if not transcribed."""
+    found = []
+    for path in recordings_dir().glob("*.wav"):
+        if path.stem == "current":
+            continue
+        try:
+            stat = path.stat()
+            reason = path.with_suffix(".txt").read_text(encoding="utf-8", errors="replace").strip() \
+                if path.with_suffix(".txt").exists() else None
+        except OSError:
+            continue
+        found.append({"clip": path.stem, "path": path, "time": datetime.fromtimestamp(stat.st_mtime),
+                      "seconds": audio_seconds(path), "bytes": stat.st_size,
+                      "reason": reason if reason is None else reason or "Not transcribed"})
+    return sorted(found, key=lambda r: (r["time"], r["clip"]))
+
+
+def delete_recording(clip):
+    if path := clip_path(clip):
+        path.unlink(missing_ok=True)
+        path.with_suffix(".txt").unlink(missing_ok=True)
+
+
+def prune_recordings():
+    """Delete recordings older than the chosen number of days."""
+    if days := keep_days():
+        for recording in recordings():
+            if time.time() - recording["time"].timestamp() > days * 86400:
+                delete_recording(recording["clip"])
+
+
+def current_clip():
+    """The name bin/speak gave the running dictation, so a history entry can find its recording."""
+    try:
+        return (runtime_dir() / "clip").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def retry(clip=None):
+    """Transcribe the named recording again, or every one that failed. Yields (clip, text or None, problem)."""
+    if clip is not None and not clip_path(clip):
+        raise ValueError(f"No recording named {clip}.")
+    for recording in recordings():
+        if recording["clip"] != clip if clip is not None else recording["reason"] is None:
+            continue
+        name, path, note = recording["clip"], recording["path"], recording["path"].with_suffix(".txt")
+        try:
+            text = finish(path, clip=name)
+            if not text:
+                raise NotTranscribed("No speech recognized")
+        except Exception as exc:  # noqa: BLE001  (one bad clip must not stop the others)
+            problem = str(exc) or type(exc).__name__
+            if recording["reason"] is not None and path.exists():
+                write_private(note, problem + "\n")
+            yield name, None, problem
+            continue
+        if recording["reason"] is not None:
+            # Done: from here on it is a transcribed clip, which stays only if all are kept.
+            note.unlink(missing_ok=True)
+            if keep_mode() != "all":
+                path.unlink(missing_ok=True)
+        yield name, text, None
+
+
 def vocabulary_path():
     return config_path().with_name("vocabulary.txt")
 
@@ -322,8 +570,8 @@ def runtime_dir():
 def read_vocabulary():
     """One term per line; the cloud models bias towards these spellings."""
     try:
-        lines = vocabulary_path().read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
+        lines = vocabulary_path().read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
         return []
     terms = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
     return [term for term in dict.fromkeys(terms) if not set(term) & set("<>{}[]\\")][:MAX_VOCABULARY]
@@ -366,7 +614,7 @@ def save_config(config):
 def read_history():
     entries = []
     try:
-        for line in history_path().read_text(encoding="utf-8").splitlines():
+        for line in history_path().read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 entries.append(json.loads(line))
             except ValueError:
@@ -376,11 +624,13 @@ def read_history():
     return entries
 
 
-def add_history(text, engine, seconds, audio=0.0):
-    """`seconds`: the wait after the stop press; `audio`: the recording's length."""
+def add_history(text, engine, seconds, audio=0.0, clip="", failed=""):
+    """`seconds`: the wait after the stop press; `audio`: the recording's length; `clip`: the recording's name;
+    `failed`: why the engines before this one did not do it."""
     entries = read_history()[-(HISTORY_ENTRIES - 1):]
     entries.append({"time": datetime.now().isoformat(timespec="seconds"), "text": text,
-                    "engine": engine, "seconds": round(seconds, 1), "audio_seconds": round(audio, 1)})
+                    "engine": engine, "seconds": round(seconds, 1), "audio_seconds": round(audio, 1),
+                    **({"clip": clip} if clip else {}), **({"failed": failed} if failed else {})})
     write_private(history_path(), "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
 
 
@@ -466,13 +716,17 @@ def post_json(url, headers, body, timeout, method="POST"):
         with build_opener(NoRedirects).open(request, timeout=timeout) as response:
             data = {} if response.status == 204 else json.load(response)
     except HTTPError as exc:
+        try:
+            body = exc.read(65536)
+        except (OSError, HTTPException):
+            body = b""
         exc.close()
-        # Provider error bodies can contain excerpts of the audio or request.
-        raise CloudError(f"HTTP {exc.code}") from None
+        # Only its codes are used: provider error bodies can contain excerpts of the audio or request.
+        raise http_problem(exc.code, body, "gemini" if HOSTS["gemini"] in url else "") from None
     except HTTPException as exc:
-        raise CloudError(f"network error ({type(exc).__name__})") from None
+        raise CloudError(f"network error ({type(exc).__name__})", "network") from None
     except OSError as exc:
-        raise CloudError(f"network error ({reason(exc)})") from None
+        raise CloudError(f"network error ({reason(exc)})", "network") from None
     except (UnicodeError, ValueError):
         raise CloudError("invalid JSON response") from None
     if not isinstance(data, dict):
@@ -594,12 +848,27 @@ def deepgram_transcribe(audio, key, lang, timeout, vocabulary=()):
         raise CloudError("invalid transcription response") from None
 
 
+def wav_bytes(audio):
+    """The clip with a correct header: a recorder that was killed never wrote the length, and some engines
+    then hear nothing."""
+    try:
+        samples = read_wav(audio)
+    except (wave.Error, EOFError, ValueError):
+        return audio.read_bytes()
+    out = io.BytesIO()
+    with wave.open(out, "wb") as file:
+        file.setparams((1, 2, 16000, len(samples), "NONE", "not compressed"))
+        file.writeframes(samples.tobytes())
+    return out.getvalue()
+
+
 def read_wav(audio):
     with wave.open(str(audio), "rb") as file:
         if (file.getframerate(), file.getnchannels(), file.getsampwidth()) != (16000, 1, 2):
             raise ValueError("Expected a 16 kHz mono 16-bit WAV recording.")
         # ffmpeg can leave a too large frame count in the header, so read what is there.
-        return array("h", file.readframes(min(file.getnframes(), audio.stat().st_size // 2)))
+        data = file.readframes(min(file.getnframes(), audio.stat().st_size // 2))
+        return array("h", data[:len(data) & ~1])
 
 
 def ensure_local_model():
@@ -665,7 +934,9 @@ def serve_local():
                         reply = {"error": failure} if failure else {
                             "text": run(Path(request["audio"]), request.get("lang"))}
                     except Exception as exc:
-                        reply = {"error": f"{type(exc).__name__}: {exc}"}
+                        # E.g. a game took the GPU memory. Make room for a server on the CPU.
+                        failure = f"{type(exc).__name__}: {exc}"
+                        reply = {"error": failure}
                     try:
                         connection.sendall((json.dumps(reply) + "\n").encode())
                     except OSError:
@@ -678,18 +949,32 @@ def serve_local():
             path.unlink(missing_ok=True)
 
 
-def start_local_server():
-    log = open(data_dir() / "local.log", "w")
+def start_local_server(device=None):
+    log = open(data_dir() / "local.log", "a" if device else "w")
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--serve"], stdin=subprocess.DEVNULL,
-                     stdout=log, stderr=log, start_new_session=True)
+                     stdout=log, stderr=log, start_new_session=True,
+                     env={**os.environ, "SPEAK_DEVICE": device} if device else None)
 
 
 def local_transcribe(audio, lang):
+    """The local model; if it fails or its process dies (GPU memory, driver), once more on the CPU."""
+    try:
+        return ask_local_model(audio, lang)
+    except TimeoutError:
+        raise ValueError("Local transcription failed: it took too long") from None
+    except (ValueError, OSError) as exc:
+        if not local_model_ready():
+            raise
+        print(f"[speak] {exc}. Trying the CPU.", file=sys.stderr)
+    return ask_local_model(audio, lang, "cpu")
+
+
+def ask_local_model(audio, lang, device=None):
     request = (json.dumps({"audio": str(Path(audio).resolve()), "lang": lang}) + "\n").encode()
     path = runtime_dir() / "local.sock"
     # The first use may have to download the model before the server answers.
-    timeout = 1800 if not (data_dir() / "models" / LOCAL_MODEL).exists() else 300
-    started = False
+    timeout = 1800 if not local_model_ready() else max(300, 4 * audio_seconds(audio))
+    started = None
     deadline = time.monotonic() + 15
     while True:
         with socket.socket(socket.AF_UNIX) as client:
@@ -697,10 +982,11 @@ def local_transcribe(audio, lang):
             try:
                 client.connect(str(path))
             except (FileNotFoundError, ConnectionRefusedError):
-                if not started:
-                    start_local_server()
-                    started = True
-                elif time.monotonic() > deadline:
+                # Again every 2 s: a server that is just exiting still holds the lock.
+                if started is None or time.monotonic() - started > 2:
+                    start_local_server(device)
+                    started = time.monotonic()
+                if time.monotonic() > deadline:
                     raise ValueError(f"The local model did not start, see {data_dir() / 'local.log'}") from None
                 time.sleep(0.05)
                 continue
@@ -716,13 +1002,7 @@ def report_fallback(problems):
     detail = f"{'; '.join(problems)}. Using the local model."
     print(f"[speak] {detail}", file=sys.stderr)
     if os.environ.get("SPEAK_DESKTOP") == "1":
-        try:
-            subprocess.run(
-                ["notify-send", "-a", "Speak", "Cloud dictation unavailable", detail],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        notify("Cloud dictation unavailable", detail)
 
 
 def cloud_order(config):
@@ -741,7 +1021,8 @@ def preload():
             return
         except Unreachable:
             pass
-    start_local_server()
+    if selected_backend(read_config()) == "local" or local_model_ready():
+        start_local_server()
 
 
 def selected_backend(config):
@@ -755,16 +1036,19 @@ def cloud_transcribe(provider, audio, config, lang):
     key = api_key(config, provider)
     if not key:
         raise CloudError(f"{KEY_NAMES[provider]} is missing")
-    size = audio.stat().st_size
-    if size > CLOUD_MAX_BYTES:
-        raise CloudError(TOO_LONG)
-    timeout = float(os.environ.get("SPEAK_CLOUD_TIMEOUT", min(120, max(12, size / 64_000))))
-    if not 0 < timeout <= 300:
-        raise ValueError("SPEAK_CLOUD_TIMEOUT must be between 0 and 300 seconds.")
+    seconds = audio_seconds(audio)
+    if seconds > MAX_SECONDS[provider]:
+        raise CloudError(f"takes at most {MAX_SECONDS[provider] // 60} minutes")
+    # Half the clip's length up to 2 minutes; very long clips get a fifth.
+    timeout = min(120, max(12, seconds / 2)) if seconds < 600 else seconds / 5
+    if custom := os.environ.get("SPEAK_CLOUD_TIMEOUT"):
+        timeout = float(custom)
+        if not 0 < timeout <= 300:
+            raise ValueError("SPEAK_CLOUD_TIMEOUT must be between 0 and 300 seconds.")
     connect(provider)
     backend = {"openai": openai_transcribe, "gemini": gemini_transcribe, "elevenlabs": elevenlabs_transcribe,
                "soniox": soniox_transcribe, "deepgram": deepgram_transcribe}[provider]
-    return backend(audio.read_bytes(), key, lang, timeout, read_vocabulary())
+    return backend(wav_bytes(audio), key, lang, timeout, read_vocabulary())
 
 
 def is_silent(audio):
@@ -776,35 +1060,93 @@ def is_silent(audio):
 
 
 def transcribe(audio):
-    """Return the text and the engine that produced it."""
+    """Return the text and the engine that produced it. Every engine gets its chance: the chosen one, the other
+    cloud engines with a key, the local model. Raises NotTranscribed if none could do it."""
     config = read_config()
     order = cloud_order(config)
     lang = os.environ.get("SPEAK_LANG", "").strip() or None
     if is_silent(audio):
         return "", "silence"
-    problems, unreachable = [], 0
     LAST_USAGE.clear()
-    if order and audio.stat().st_size > CLOUD_MAX_BYTES:
-        order, problems = [], [TOO_LONG]
-    for provider in order:
-        try:
-            text = cloud_transcribe(provider, audio, config, lang)
-        except CloudError as exc:
-            problems.append(f"{provider}: {exc}")
-            unreachable = unreachable + 1 if isinstance(exc, Unreachable) else 0
-            if unreachable == OFFLINE_AFTER:
-                break
-        else:
-            if problems:
-                print(f"[speak] {'; '.join(problems)}. Used {provider}.", file=sys.stderr)
-            LAST_USAGE["fallback"] = bool(problems)
-            return text, MODELS[provider]
-    if problems:
-        report_fallback(problems)
-    text = local_transcribe(audio, lang)
+    if not order:
+        return local_transcribe(audio, lang), "local"
+    problems, empty = [], []
+
+    def cloud_round(providers):
+        """The first text, or None. Returns the providers that may work again in a moment, too."""
+        unreachable, passing = 0, []
+        for provider in providers:
+            try:
+                text = cloud_transcribe(provider, audio, config, lang)
+            except Exception as exc:  # noqa: BLE001  (whatever one engine does, the next one gets the clip)
+                expected = isinstance(exc, (CloudError, ValueError))
+                problems.append(f"{PROVIDER_NAMES[provider]}: {exc if expected else type(exc).__name__}")
+                note_problem(provider, exc)
+                if getattr(exc, "passing", False):
+                    passing.append(provider)
+                unreachable = unreachable + 1 if isinstance(exc, Unreachable) else 0
+                if unreachable == OFFLINE_AFTER:
+                    break
+                continue
+            clear_problem(provider)
+            if text.strip():
+                if problems:
+                    print(f"[speak] {'; '.join(problems)}. Used {PROVIDER_NAMES[provider]}.", file=sys.stderr)
+                LAST_USAGE["fallback"] = "; ".join(dict.fromkeys(problems))
+                return (text, MODELS[provider]), []
+            # Not silent, but no text. Believe it for a short clip or when a second engine agrees.
+            empty.append(provider)
+            problems.append(f"{PROVIDER_NAMES[provider]}: no text")
+            unreachable = 0
+            if len(empty) == 2 or audio_seconds(audio) < KEEP_EMPTY_SECONDS:
+                return ("", MODELS[provider]), []
+        return None, passing
+
+    result, passing = cloud_round(order)
+    if result:
+        return result
+    if not local_model_ready():
+        # Never make the user wait for a 2.4 GB download here. One more round for errors that pass.
+        if passing:
+            time.sleep(RETRY_AFTER)
+            result, _ = cloud_round(passing)
+            if result:
+                return result
+        if empty:
+            return "", MODELS[empty[0]]
+        raise NotTranscribed("; ".join(dict.fromkeys(problems)) + "; the local model is not downloaded")
+    report_fallback(problems)
+    try:
+        text = local_transcribe(audio, lang)
+    except (ValueError, OSError) as exc:
+        raise NotTranscribed(f"{'; '.join(problems)}; {exc}") from None
     LAST_USAGE.clear()
-    LAST_USAGE["fallback"] = bool(problems) and config.get("backend", "local") != "local"
+    LAST_USAGE["fallback"] = "; ".join(dict.fromkeys(problems))
     return text, "local"
+
+
+def finish(audio, clip="", output=None):
+    """Transcribe a dictation, hand over the text, then note it in the history and the statistics."""
+    began = time.monotonic()
+    text, engine = transcribe(audio)
+    text = text.strip()
+    if output:
+        output.write(text)
+        output.flush()
+    # The text is out. A full disk or a damaged history must not turn it into a failure.
+    try:
+        length, wait = audio_seconds(audio), time.monotonic() - began
+        reported = dict(LAST_USAGE)
+        fallback = reported.pop("fallback", "")
+        if engine != "silence":
+            add_usage(engine, length, text=text, wait=wait, fallback=bool(fallback), reported=reported)
+        if text:
+            add_history(text, engine, wait, length, clip, fallback)
+    except (ValueError, OSError) as exc:
+        print(f"[speak] history not written: {exc}", file=sys.stderr)
+    if not text and engine != "silence" and audio_seconds(audio) >= KEEP_EMPTY_SECONDS:
+        raise NotTranscribed("No speech recognized")
+    return text
 
 
 def compare(audio):
@@ -837,9 +1179,12 @@ def main():
     parser.add_argument("--preload", action="store_true",
                         help="Warm up the local model if the next dictation will need it.")
     parser.add_argument("--download-model", action="store_true", help="Fetch the local model now.")
+    parser.add_argument("--retry", nargs="?", const="", metavar="CLIP",
+                        help="Transcribe the recordings that failed again, or the named one.")
     parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    actions = (args.audio, args.configure, args.preload, args.download_model, args.serve)
+    actions = (args.audio, args.configure, args.preload, args.download_model, args.serve,
+               args.retry is not None)
     if sum(map(bool, actions)) != 1 or (args.compare and not args.audio):
         parser.error("provide one audio file or one action")
     try:
@@ -850,22 +1195,23 @@ def main():
         elif args.serve:
             serve_local()
         elif args.preload:
+            prune_recordings()
             preload()
+        elif args.retry is not None:
+            failed = False
+            for clip, text, problem in retry(args.retry or None):
+                failed = failed or text is None
+                print(text if text is not None else f"{clip}: {problem}",
+                      file=sys.stdout if text is not None else sys.stderr, flush=True)
+            if failed:
+                sys.exit(1)
         elif args.compare:
             print(json.dumps(compare(args.audio), ensure_ascii=False))
         else:
-            began = time.monotonic()
-            text, engine = transcribe(args.audio)
-            text = text.strip()
             if os.environ.get("SPEAK_DESKTOP") == "1":
-                length, wait = audio_seconds(args.audio), time.monotonic() - began
-                if engine != "silence":
-                    reported = dict(LAST_USAGE)
-                    fallback = reported.pop("fallback", False)
-                    add_usage(engine, length, text=text, wait=wait, fallback=fallback, reported=reported)
-                if text:
-                    add_history(text, engine, wait, length)
-            sys.stdout.write(text)
+                finish(args.audio, current_clip(), sys.stdout)
+            else:
+                sys.stdout.write(transcribe(args.audio)[0].strip())
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"speak: {exc}\n")
 

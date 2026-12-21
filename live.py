@@ -118,11 +118,17 @@ class Engine:
         self.error = None
         self.changed = threading.Event()
 
-    def fail(self, message):
+    def fail(self, message, status=0, code=""):
         if self.error is None:
-            self.error = message
+            kind = core.problem_kind(status, {code.lower()})
+            self.error = core.CloudError(f"{core.PROBLEMS[kind]} ({message})" if kind else message, kind)
         self.done.set()
         self.changed.set()
+
+    def closed(self, exc):
+        """The connection ended; the close reason can hold the provider's error code."""
+        reason = getattr(getattr(exc, "rcvd", None), "reason", "") or ""
+        self.fail(f"{type(exc).__name__}: {exc}", code=reason if " " not in reason else "")
 
     @property
     def text(self):
@@ -150,7 +156,8 @@ class Soniox(Engine):
             for message in self.ws:
                 reply = json.loads(message)
                 if reply.get("error_code"):
-                    return self.fail(f"{reply.get('error_code')} {reply.get('error_type', '')}".strip())
+                    code, name = reply["error_code"], str(reply.get("error_type", ""))
+                    return self.fail(f"{code} {name}".strip(), code if isinstance(code, int) else 0, name)
                 partial = []
                 finalized = False
                 for token in reply.get("tokens", []):
@@ -174,7 +181,7 @@ class Soniox(Engine):
                     return
             self.fail("connection closed before the end")
         except Exception as exc:  # noqa: BLE001  (the thread must report, not die silently)
-            self.fail(f"{type(exc).__name__}: {exc}")
+            self.closed(exc)
 
     def send(self, pcm):
         self.ws.send(pcm)
@@ -221,7 +228,7 @@ class OpenAI(Engine):
             "audio": {"input": {"format": {"type": "audio/pcm", "rate": 24000},
                                 "transcription": transcription, "turn_detection": None}}}}))
         if not self.ready.wait(CONNECT_TIMEOUT) or self.error:
-            raise LiveError(self.error or "no session.updated")
+            raise self.error or LiveError("no session.updated")
 
     def receive(self):
         try:
@@ -231,7 +238,9 @@ class OpenAI(Engine):
                 if kind == "session.updated":
                     self.ready.set()
                 elif kind == "error":
-                    return self.fail("error: " + str((event.get("error") or {}).get("message", ""))[:200])
+                    error = event.get("error") or {}
+                    code = str(error.get("code") or error.get("type") or "unknown")
+                    return self.fail(f"error {code}", code=code)
                 elif kind == "input_audio_buffer.committed":
                     with self.lock:
                         self.items.append(event["item_id"])
@@ -258,7 +267,7 @@ class OpenAI(Engine):
                 self.update()
             self.fail("connection closed before the end")
         except Exception as exc:  # noqa: BLE001
-            self.fail(f"{type(exc).__name__}: {exc}")
+            self.closed(exc)
 
     def update(self):
         with self.lock:
@@ -326,7 +335,20 @@ def main():
     model = config.get(f"live_{provider}_model", "").strip() or core.LIVE_MODELS[provider]
     lang = os.environ.get("SPEAK_LANG", "").strip() or None
     engine = ENGINES[provider](key, lang, core.read_vocabulary(), model)
-    engine.open(connect)
+    try:
+        engine.open(connect)
+    except core.CloudError:
+        raise
+    except Exception as exc:
+        # The handshake was refused (an HTTP status), the connection closed at once, or there is none. In the
+        # second case the receiving thread may be about to read why.
+        engine.done.wait(1 if hasattr(engine, "ws") else 0)
+        if engine.error and engine.error.kind:
+            raise engine.error from None
+        response = getattr(exc, "response", None)
+        if status := getattr(response, "status_code", 0):
+            raise core.http_problem(status, getattr(response, "body", None) or b"") from None
+        raise core.CloudError(f"no live connection ({type(exc).__name__})", "network") from None
 
     source = GrowingWav(wav)
     sent = 0
@@ -342,7 +364,7 @@ def main():
                 write_atomic(preview, shown)
         stop.wait(POLL)
     if engine.error:
-        raise LiveError(engine.error)
+        raise engine.error
 
     began = time.monotonic()
     if pcm := source.read(final=True):
@@ -353,7 +375,7 @@ def main():
     if not engine.done.wait(FINISH_TIMEOUT):
         raise LiveError("no final text in time")
     if engine.error:
-        raise LiveError(engine.error)
+        raise engine.error
     text = engine.text
     write_atomic(out, text)
     if os.environ.get("SPEAK_LIVE_DEBUG"):
@@ -363,7 +385,8 @@ def main():
     if seconds:
         core.add_usage(name, seconds, "live", text=text, wait=time.monotonic() - began, reported=engine.usage)
     if text:
-        core.add_history(text, name, time.monotonic() - began, seconds)
+        core.add_history(text, name, time.monotonic() - began, seconds, core.current_clip())
+    core.clear_problem(provider)
     preview.unlink(missing_ok=True)
     engine.close()
     # The text is out; speak waits for this process, not for a polite WebSocket close (~1.5 s).
@@ -376,4 +399,6 @@ if __name__ == "__main__":
         main()
     except Exception as exc:  # noqa: BLE001  (any failure: speak falls back to the file)
         print(f"[speak live] {type(exc).__name__}: {exc}", file=sys.stderr)
+        if isinstance(exc, core.CloudError):
+            core.note_problem(core.live_backend(), exc, desktop=True)
         sys.exit(1)

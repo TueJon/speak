@@ -61,12 +61,13 @@ class CloudTranscriptionTests(unittest.TestCase):
 
     def test_cloud_failure_uses_the_same_recording_locally(self):
         with TemporaryDirectory() as directory, patch.dict(
-            "os.environ", {"XDG_CONFIG_HOME": directory, "SPEAK_BACKEND": "gemini", "GEMINI_API_KEY": "key"},
+            "os.environ", {"XDG_CONFIG_HOME": directory, "XDG_STATE_HOME": directory, "SPEAK_BACKEND": "gemini", "GEMINI_API_KEY": "key"},
             clear=True,
         ):
             audio = Path(directory) / "recording.wav"
             write_wav(audio)
             with patch.object(transcribe, "connect"), \
+                 patch.object(transcribe, "local_model_ready", return_value=True), \
                  patch.object(transcribe, "gemini_transcribe", side_effect=transcribe.CloudError("HTTP 429")), \
                  patch.object(transcribe, "local_transcribe", return_value="lokal") as local, \
                  patch("sys.stderr", new_callable=io.StringIO) as log:
@@ -74,24 +75,30 @@ class CloudTranscriptionTests(unittest.TestCase):
             local.assert_called_once_with(audio, None)
             self.assertIn("HTTP 429", log.getvalue())
 
-    def run_chain(self, results, backend="openai"):
-        """Transcribe with keys for every provider; `results` maps a provider to its text or error."""
+    def run_chain(self, results, backend="openai", seconds=1, local="lokal", model=True):
+        """Transcribe with keys for every provider; `results` maps a provider to its text, its error, or a list
+        of them for one call after the other. `local`: the same for the local model."""
         called = []
 
         def cloud(provider, *_):
             called.append(provider)
-            if isinstance(results[provider], Exception):
-                raise results[provider]
-            return results[provider]
+            result = results[provider]
+            if isinstance(result, list):
+                result = result.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
 
         with TemporaryDirectory() as directory, patch.dict(
-            "os.environ", {"XDG_CONFIG_HOME": directory, "SPEAK_BACKEND": backend,
+            "os.environ", {"XDG_CONFIG_HOME": directory, "XDG_STATE_HOME": directory, "SPEAK_BACKEND": backend,
                            **{name: "key" for name in transcribe.KEY_NAMES.values()}}, clear=True,
         ), patch.object(transcribe, "cloud_transcribe", side_effect=cloud), \
-                patch.object(transcribe, "local_transcribe", return_value="lokal"), \
+                patch.object(transcribe, "local_transcribe", side_effect=[local]), \
+                patch.object(transcribe, "local_model_ready", return_value=model), \
+                patch.object(transcribe.time, "sleep"), \
                 patch("sys.stderr", new_callable=io.StringIO) as log:
             audio = Path(directory) / "recording.wav"
-            write_wav(audio)
+            write_wav(audio, seconds=seconds)
             return transcribe.transcribe(audio), called, log.getvalue()
 
     def test_next_cloud_engine_takes_over_before_the_local_model(self):
@@ -99,7 +106,7 @@ class CloudTranscriptionTests(unittest.TestCase):
         result, called, log = self.run_chain({"openai": failed, "gemini": failed, "elevenlabs": "Servus."})
         self.assertEqual(result, ("Servus.", "scribe_v3"))
         self.assertEqual(called, ["openai", "gemini", "elevenlabs"])
-        self.assertIn("openai: HTTP 500; gemini: HTTP 500. Used elevenlabs.", log)
+        self.assertIn("OpenAI: HTTP 500; Gemini: HTTP 500. Used ElevenLabs.", log)
         result, called, _ = self.run_chain(dict.fromkeys(transcribe.MODELS, failed), backend="soniox")
         self.assertEqual(result, ("lokal", "local"))
         self.assertEqual(called, ["soniox", "openai", "gemini", "elevenlabs", "deepgram"])
@@ -175,17 +182,63 @@ class CloudTranscriptionTests(unittest.TestCase):
             self.assertEqual(transcribe.transcribe(audio), ("", "silence"))
             local.assert_not_called()
 
-    def test_long_recordings_stay_local(self):
+    def test_a_long_recording_goes_to_an_engine_that_takes_it(self):
         with TemporaryDirectory() as directory, patch.dict(
-            "os.environ", {"XDG_CONFIG_HOME": directory, "SPEAK_BACKEND": "openai", "OPENAI_API_KEY": "key"},
-            clear=True,
-        ), patch.object(transcribe, "openai_transcribe") as cloud, \
-                patch.object(transcribe, "local_transcribe", return_value="lokal"), \
+            "os.environ", {"XDG_CONFIG_HOME": directory, "XDG_STATE_HOME": directory,
+                           "SPEAK_BACKEND": "openai", "OPENAI_API_KEY": "key", "SONIOX_API_KEY": "key"}, clear=True,
+        ), patch.object(transcribe, "connect"), patch.object(transcribe, "openai_transcribe") as openai, \
+                patch.object(transcribe, "soniox_transcribe", return_value="Lang.") as soniox, \
                 patch("sys.stderr", new_callable=io.StringIO):
             audio = Path(directory) / "recording.wav"
-            write_wav(audio, seconds=transcribe.CLOUD_MAX_SECONDS + 1)
-            self.assertEqual(transcribe.transcribe(audio), ("lokal", "local"))
-            cloud.assert_not_called()
+            write_wav(audio, seconds=transcribe.MAX_SECONDS["openai"] + 1)
+            self.assertEqual(transcribe.transcribe(audio), ("Lang.", "stt-async-v6"))
+            openai.assert_not_called()
+            self.assertGreater(soniox.call_args.args[3], 120)  # and gets the time it needs
+
+    def test_an_unexpected_error_in_one_engine_does_not_end_the_chain(self):
+        result, called, log = self.run_chain({"openai": TypeError("secret detail"), "gemini": "Servus."})
+        self.assertEqual(result, ("Servus.", "gemini-transcribe-1"))
+        self.assertIn("OpenAI: TypeError.", log)
+        self.assertNotIn("secret detail", log)
+
+    def test_an_empty_answer_for_a_long_clip_is_checked_by_a_second_engine(self):
+        result, called, _ = self.run_chain({"openai": "", "gemini": "Doch was."}, seconds=11)
+        self.assertEqual((result[0], called), ("Doch was.", ["openai", "gemini"]))
+        result, called, _ = self.run_chain({"openai": "", "gemini": " "}, seconds=11)
+        self.assertEqual((result[0], called), ("", ["openai", "gemini"]))
+        result, called, _ = self.run_chain({"openai": ""}, seconds=2)
+        self.assertEqual((result[0], called), ("", ["openai"]))
+
+    def test_without_a_local_model_passing_errors_get_a_second_round(self):
+        def overloaded():
+            return transcribe.http_problem(503)
+        others = dict.fromkeys(transcribe.MODELS, transcribe.CloudError("HTTP 401"))
+        result, called, _ = self.run_chain({**others, "openai": [overloaded(), "Servus."]}, model=False)
+        self.assertEqual((result[0], called[-1], len(called)), ("Servus.", "openai", 6))
+        with self.assertRaisesRegex(transcribe.NotTranscribed, "HTTP 503.*not downloaded"):
+            self.run_chain({**others, "openai": [overloaded(), overloaded()]}, model=False)
+
+    def test_all_engines_and_the_local_model_failing_says_why(self):
+        failed = dict.fromkeys(transcribe.MODELS, transcribe.CloudError("HTTP 500"))
+        with self.assertRaisesRegex(transcribe.NotTranscribed, "OpenAI: HTTP 500.*no GPU"):
+            self.run_chain(failed, local=ValueError("no GPU"))
+
+    def test_the_local_model_is_tried_again_on_the_cpu(self):
+        with TemporaryDirectory() as directory, \
+                patch.object(transcribe, "ask_local_model", side_effect=[ValueError("out of memory"), "lokal"]) as ask, \
+                patch.object(transcribe, "local_model_ready", return_value=True), \
+                patch("sys.stderr", new_callable=io.StringIO):
+            audio = Path(directory) / "recording.wav"
+            self.assertEqual(transcribe.local_transcribe(audio, None), "lokal")
+            self.assertEqual(ask.call_args.args, (audio, None, "cpu"))
+
+    def test_a_recording_without_a_finished_header_is_sent_with_a_correct_one(self):
+        with TemporaryDirectory() as directory:
+            audio = Path(directory) / "recording.wav"
+            write_wav(audio)
+            whole = audio.read_bytes()
+            audio.write_bytes(whole[:4] + b"\xff" * 4 + whole[8:40] + b"\xff" * 4 + whole[44:])
+            self.assertEqual(transcribe.wav_bytes(audio), whole)
 
     def test_key_can_come_from_a_referenced_env_file(self):
         with TemporaryDirectory() as directory, patch.dict("os.environ", {}, clear=True):
@@ -231,6 +284,140 @@ class CloudTranscriptionTests(unittest.TestCase):
         self.assertEqual(transcribe.shortcut_label("<Control><Alt>space"), "Ctrl+Alt+Space")
         self.assertEqual(transcribe.shortcut_label("<Primary><Shift>F5"), "Ctrl+Shift+F5")
         self.assertEqual(transcribe.shortcut_label(""), "")
+
+
+class ProblemTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = patch.dict("os.environ", {"XDG_STATE_HOME": self.tmp.name, "SPEAK_DESKTOP": "1"}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_errors_are_sorted_by_the_providers_code_not_only_the_status(self):
+        # Shapes and codes as documented by the providers; the wrong-key ones as they really answered.
+        for status, body, kind in (
+            (429, {"error": {"code": "credit_balance_exhausted", "type": "insufficient_quota"}}, "credits"),
+            (429, {"error": {"code": "project_spend_limit_exceeded", "type": "insufficient_quota"}}, "limit"),
+            (429, {"error": {"code": "rate_limit_exceeded", "type": "requests"}}, "rate"),
+            (503, {"error": {"code": "server_is_overloaded"}}, "down"),
+            (401, {"error": {"code": "invalid_api_key", "type": "invalid_request_error"}}, "key"),
+            (400, {"detail": {"type": "authentication_error", "code": "invalid_api_key"}}, "key"),
+            (401, {"detail": {"status": "quota_exceeded"}}, "credits"),
+            (402, {"status_code": 402, "error_type": "organization_balance_exhausted"}, "credits"),
+            (402, {"status_code": 402, "error_type": "project_monthly_budget_exhausted"}, "limit"),
+            (402, {"err_code": "ASR_PAYMENT_REQUIRED"}, "credits"),
+            (400, {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                             "details": [{"reason": "API_KEY_INVALID"}]}}, "key"),
+            (429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}, "rate"),
+            (404, {}, "model"),
+            (400, {"error": {"message": "invalid_api_key quota_exceeded"}}, ""),  # messages do not count
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(transcribe.http_problem(status, json.dumps(body).encode()).kind, kind)
+        self.assertEqual(transcribe.http_problem(502, b"<html>").kind, "down")
+
+    def test_the_message_of_an_error_reply_is_never_shown(self):
+        body = json.dumps({"error": {"message": "you said: secret", "code": "you said secret"}}).encode()
+        self.assertNotIn("secret", str(transcribe.http_problem(429, body)))
+
+    def test_an_empty_balance_is_said_once_a_day_and_shown_until_it_works_again(self):
+        error = transcribe.http_problem(402)
+        with patch.object(transcribe, "notify") as notify:
+            transcribe.note_problem("soniox", error)
+            transcribe.note_problem("soniox", error)
+            transcribe.note_problem("openai", transcribe.http_problem(503))
+            self.assertEqual([c.args[0] for c in notify.call_args_list], ["Soniox: no credits left"])
+            self.assertEqual(set(transcribe.read_problems()), {"soniox", "openai"})
+            with patch.object(transcribe.time, "time", return_value=transcribe.time.time() + 90000):
+                self.assertEqual(set(transcribe.read_problems()), {"soniox"})  # a hiccup is old news
+                transcribe.note_problem("soniox", error)
+            self.assertEqual(notify.call_count, 2)
+        transcribe.clear_problem("soniox", ("key",))
+        self.assertIn("soniox", transcribe.read_problems())
+        transcribe.clear_problem("soniox")
+        self.assertNotIn("soniox", transcribe.read_problems())
+
+    def test_the_history_says_why_another_engine_did_it(self):
+        with patch.dict("os.environ", {"XDG_CONFIG_HOME": self.tmp.name, "SPEAK_BACKEND": "openai",
+                                       "OPENAI_API_KEY": "key", "GEMINI_API_KEY": "key"}), \
+                patch.object(transcribe, "cloud_transcribe", side_effect=[transcribe.http_problem(402), "Servus."]), \
+                patch.object(transcribe, "notify"), patch("sys.stderr", new_callable=io.StringIO):
+            audio = Path(self.tmp.name) / "recording.wav"
+            write_wav(audio)
+            transcribe.finish(audio)
+        self.assertEqual(transcribe.read_history()[0]["failed"], "OpenAI: no credits left (HTTP 402)")
+
+
+class RecordingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = patch.dict("os.environ", {"XDG_CONFIG_HOME": self.tmp.name, "XDG_STATE_HOME": self.tmp.name,
+                                        "XDG_RUNTIME_DIR": self.tmp.name}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        self.dir = transcribe.recordings_dir()
+        self.dir.mkdir(parents=True)
+
+    def add(self, name, reason=None, seconds=1, age_days=0):
+        path = self.dir / f"{name}.wav"
+        write_wav(path, seconds=seconds)
+        if reason is not None:
+            path.with_suffix(".txt").write_text(reason + "\n")
+        when = transcribe.time.time() - age_days * 86400
+        transcribe.os.utime(path, (when, when))
+        return path
+
+    def test_retry_transcribes_the_failed_ones_and_then_deletes_them(self):
+        failed, kept = self.add("a", "openai: HTTP 500"), self.add("b")
+        self.add("current")
+        with patch.object(transcribe, "transcribe", return_value=("Servus.", "local")):
+            self.assertEqual(list(transcribe.retry()), [("a", "Servus.", None)])
+        self.assertFalse(failed.exists() or failed.with_suffix(".txt").exists())
+        self.assertTrue(kept.exists())
+        self.assertEqual(transcribe.read_history()[0]["text"], "Servus.")
+
+    def test_retry_keeps_the_recording_when_all_are_kept_or_it_fails_again(self):
+        path = self.add("a", "openai: HTTP 500")
+        with patch.object(transcribe, "transcribe", side_effect=transcribe.NotTranscribed("offline")):
+            self.assertEqual(list(transcribe.retry()), [("a", None, "offline")])
+        self.assertEqual([(r["clip"], r["reason"]) for r in transcribe.recordings()], [("a", "offline")])
+        transcribe.save_config({"keep_recordings": "all"})
+        with patch.object(transcribe, "transcribe", return_value=("Servus.", "local")):
+            list(transcribe.retry("a"))
+        self.assertTrue(path.exists())
+        self.assertIsNone(transcribe.recordings()[0]["reason"])
+
+    def test_old_recordings_go_after_the_chosen_time(self):
+        for name, age in (("new", 1), ("old", 31)):
+            self.add(name, "offline", age_days=age)
+        transcribe.save_config({"keep_days": "0"})
+        transcribe.prune_recordings()
+        self.assertEqual(len(transcribe.recordings()), 2)
+        transcribe.save_config({})
+        transcribe.prune_recordings()
+        self.assertEqual([r["clip"] for r in transcribe.recordings()], ["new"])
+        self.assertEqual(len(list(self.dir.iterdir())), 2)
+
+    def test_a_clip_name_never_leaves_the_folder(self):
+        write_wav(Path(self.tmp.name) / "x.wav")
+        for name in ("../x", "../../x", "", None, "current", "a/b"):
+            self.assertIsNone(transcribe.clip_path(name))
+
+    def test_the_text_is_handed_over_even_if_the_history_cannot_be_written(self):
+        path, out = self.add("a"), io.StringIO()
+        with patch.object(transcribe, "transcribe", return_value=("Servus.", "local")), \
+                patch.object(transcribe, "add_usage", side_effect=OSError("No space left on device")), \
+                patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(transcribe.finish(path, output=out), "Servus.")
+        self.assertEqual(out.getvalue(), "Servus.")
+
+    def test_a_longer_clip_without_text_counts_as_not_transcribed(self):
+        with patch.object(transcribe, "transcribe", return_value=("", "local")):
+            self.assertEqual(transcribe.finish(self.add("short", seconds=2)), "")
+            with self.assertRaisesRegex(transcribe.NotTranscribed, "No speech"):
+                transcribe.finish(self.add("long", seconds=11))
 
 
 class UsageLogTests(unittest.TestCase):

@@ -6,6 +6,7 @@
 |---|---|---|
 | **Ctrl+Alt+Space** | `speak` | Start; press again to stop and paste |
 | **Ctrl+Shift+Alt+Space** | `speak cancel` | Throw the recording away, or stop a running transcription |
+| | `speak retry` | Transcribe the recordings that failed again |
 | | `speak app` | Open the window |
 
 Change the shortcuts with `SHORTCUT='<Super>r' CANCEL_SHORTCUT='<Shift><Super>r' ./install.sh`
@@ -30,6 +31,22 @@ text is ready about 0.3 s after the stop press instead of 1–5 s. The recording
 to a file first, so a failed stream costs nothing but time: the file is then transcribed
 the usual way. Live engines do not see the whole clip at once and may punctuate a little
 differently; the Compare page and the history show which engine wrote what.
+
+### When a transcription fails
+
+Speak tries the chosen engine, then every other cloud engine with a key, then the local model
+([order and limits](engines.md)). If all of them fail, a notification says so and the recording is kept. It appears
+under **Not transcribed yet** in the window, and the top-bar menu shows the number. *Try again* transcribes it and puts
+the text into the history and on the clipboard; you can also play or delete it, or run `speak retry`.
+
+The recording is written to disk while you speak (`~/.local/state/speak/recordings/`), so one that a crash or a reboot
+cut off is recovered the next time Speak starts. *Discard* deletes it at once.
+
+**Settings → Recordings** chooses what is kept (*Only failed ones* or *All*) and for how long (1, 7, 30 or 90 days, or
+until you delete it). With *All*, the history can play each dictation or transcribe it again. An hour of speech takes
+about 115 MB.
+
+For a safety net without internet, download the local model in Settings → Engine.
 
 **Sounds** (Settings → Output): *Classic* plays the desktop's own sounds when you start, stop, finish and
 discard; *Subtle* plays Speak's own shorter, quieter set; *Off* is silent, and the notifications still show. The

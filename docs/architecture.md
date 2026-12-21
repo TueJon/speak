@@ -11,7 +11,7 @@ transcribe.py    cloud engines, local model server, history, usage, comparison
 live.py          streaming engines (Soniox, OpenAI Realtime) for live mode
 ```
 
-State and the recording live in `$XDG_RUNTIME_DIR/speak/` (tmpfs).
+State lives in `$XDG_RUNTIME_DIR/speak/` (tmpfs), recordings in `~/.local/state/speak/recordings/`.
 
 ## Design notes (non-obvious decisions)
 
@@ -44,6 +44,11 @@ State and the recording live in `$XDG_RUNTIME_DIR/speak/` (tmpfs).
   sharing a pipe, so a network failure can never break the recording; the file path is
   the fallback. After the stop press live.py finalizes the stream, writes the text and
   exits without waiting for a polite WebSocket close, which alone took 1.5 s.
+- **The recording outlives every failure.** ffmpeg writes `recordings/current.wav` on disk. `bin/speak` deletes it only
+  after a text or a discard; otherwise it renames it to `<start time>.wav` with the reason in a `.txt` next to it. The
+  rename is plain shell, so it works even if Python or the venv is broken. A `current.wav` without a running recorder
+  comes from a crash and is kept the same way (`speak recover`, run by the icon, the window and the next recording).
+- **The text is handed over before the history is written**, so a full disk cannot turn a finished text into a failure.
 - **A discard press during the transcription does not wait for the lock.** The stop
   press holds it until the paste, so the discard press marks the run as cancelled and
   sends SIGTERM to `transcribe.py`; the stop press checks that mark before the upload and
