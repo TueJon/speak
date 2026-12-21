@@ -70,7 +70,8 @@ class InstallTests(unittest.TestCase):
             self.assertTrue((root / "share/icons/hicolor/scalable/apps/at.jonastuechler.Speak.svg").exists())
             # The checkout's data/ is only read.
             self.assertEqual(sorted(p.name for p in (REPO / "data").iterdir()),
-                             ["at.jonastuechler.Speak.desktop.in", "at.jonastuechler.Speak.metainfo.xml",
+                             ["at.jonastuechler.Speak-symbolic.svg", "at.jonastuechler.Speak.desktop.in",
+                              "at.jonastuechler.Speak.metainfo.xml",
                               "at.jonastuechler.Speak.statistics-symbolic.svg", "at.jonastuechler.Speak.svg"])
             self.assertTrue((app / "live.py").exists())
             self.assertTrue((app / "sounds/cancel.oga").is_file())

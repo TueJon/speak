@@ -240,7 +240,8 @@ install_scripts() {
         > "$share/applications/at.jonastuechler.Speak.desktop"
     install -m 0644 "$REPO_DIR/data/at.jonastuechler.Speak.svg" "$share/icons/hicolor/scalable/apps/"
     mkdir -p "$share/icons/hicolor/symbolic/apps"
-    install -m 0644 "$REPO_DIR/data/at.jonastuechler.Speak.statistics-symbolic.svg" "$share/icons/hicolor/symbolic/apps/"
+    install -m 0644 "$REPO_DIR/data/at.jonastuechler.Speak.statistics-symbolic.svg" \
+        "$REPO_DIR/data/at.jonastuechler.Speak-symbolic.svg" "$share/icons/hicolor/symbolic/apps/"
     install -m 0644 "$REPO_DIR/data/at.jonastuechler.Speak.metainfo.xml" "$share/metainfo/"
     gtk-update-icon-cache -q -t "$share/icons/hicolor" 2>/dev/null || true
     local words="${XDG_CONFIG_HOME:-$HOME/.config}/speak/vocabulary.txt"

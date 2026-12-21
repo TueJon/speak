@@ -1,13 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="face" x2="0" y2="1">
-      <stop stop-color="#497DE5"/>
-      <stop offset="1" stop-color="#285BD4"/>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.22" y2="1">
+      <stop stop-color="#1A2F78"/>
+      <stop offset=".5" stop-color="#0F1E57"/>
+      <stop offset="1" stop-color="#08123A"/>
     </linearGradient>
-    <path id="bubble" d="M34 14 H94 Q118 14 118 38 V70 Q118 94 94 94 H58 L34 114 V94 Q10 94 10 70 V38 Q10 14 34 14 Z"/>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFFFFF" stop-opacity=".38"/>
+      <stop offset=".5" stop-color="#FFFFFF" stop-opacity=".10"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity=".04"/>
+    </linearGradient>
+    <linearGradient id="wave" gradientUnits="userSpaceOnUse"
+                    x1="0" y1="32" x2="0" y2="96">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DCE8FF"/>
+    </linearGradient>
+    <linearGradient id="glow" gradientUnits="userSpaceOnUse" x1="0" y1="26" x2="0" y2="102">
+      <stop stop-color="#8FC2FF"/>
+      <stop offset="1" stop-color="#3F7BFF"/>
+    </linearGradient>
+    <filter id="blur" x="-50%" y="-20%" width="200%" height="140%"><feGaussianBlur stdDeviation="4"/></filter>
+    <g id="bars">
+      <rect x="18" y="51" width="12" height="26" rx="6"/>
+      <rect x="38" y="33" width="12" height="62" rx="6"/>
+      <rect x="58" y="43" width="12" height="42" rx="6"/>
+    </g>
+    <path id="caret" d="
+      M82 26H100
+      A6 6 0 0 1 100 38H97
+      V90H100
+      A6 6 0 0 1 100 102H82
+      A6 6 0 0 1 82 90H85
+      V38H82
+      A6 6 0 0 1 82 26Z"/>
   </defs>
-  <use href="#bubble" transform="translate(0 4)" fill="#172033"/>
-  <use href="#bubble" fill="url(#face)"/>
-  <rect x="30" y="47" width="50" height="10" rx="5" fill="#F7F9FC"/>
-  <rect x="88" y="32" width="9" height="40" rx="3" fill="#F7F9FC"/>
+
+  <rect x="8" y="13" width="112" height="112" rx="28"
+        fill="#091638" opacity=".16"/>
+  <rect x="8" y="11" width="112" height="112" rx="28"
+        fill="#050B24"/>
+  <rect x="8" y="8" width="112" height="112" rx="28"
+        fill="url(#tile)"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="27.5"
+        fill="none" stroke="url(#rim)"/>
+
+  <g transform="translate(0 2)" fill="#000000" opacity=".3">
+    <use href="#bars"/>
+    <use href="#caret"/>
+  </g>
+  <use href="#bars" fill="url(#wave)"/>
+  <use href="#caret" fill="#3F7BFF" opacity=".55" filter="url(#blur)"/>
+  <use href="#caret" fill="url(#glow)"/>
 </svg>

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="data/at.jonastuechler.Speak.svg" width="96" alt="Speak icon: a speech bubble with a line of text and a text cursor">
+<img src="data/at.jonastuechler.Speak.svg" width="96" alt="Speak icon: three voice bars followed by a glowing text cursor">
 
 # Speak — Dictation for GNOME
 
@@ -12,6 +12,9 @@ Press a shortcut to record. Press it again to paste what you said into the app y
 [![Tests](https://github.com/TueJon/speak/actions/workflows/tests.yml/badge.svg)](https://github.com/TueJon/speak/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-172033)](LICENSE)
 ![GNOME · Wayland and X11](https://img.shields.io/badge/GNOME-Wayland%20%C2%B7%20X11-95BAFF)
+
+<br><br>
+<img src="docs/brand/hero.svg" width="880" alt="Animation: Ctrl+Alt+Space is pressed, a live waveform appears, the words “See you at ten.” appear one by one at the cursor, then the text is pasted">
 
 </div>
 
