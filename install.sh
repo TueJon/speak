@@ -8,30 +8,206 @@ SPEAK_HOME="$HOME/.local/share/speak"
 BIN_DIR="$HOME/.local/bin"
 SHORTCUT="${SHORTCUT:-}"            # Optional override of the dictation shortcut
 CANCEL_SHORTCUT="${CANCEL_SHORTCUT:-}"  # Optional override of the discard shortcut
-APT_PKGS=(curl ffmpeg libnotify-bin pulseaudio-utils python3-venv python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
-    gir1.2-ayatanaappindicator3-0.1 libvulkan1)
-case "${XDG_SESSION_TYPE:-}" in
-    x11) APT_PKGS+=(xdotool xclip) ;;
-    wayland) APT_PKGS+=(wl-clipboard) ;;
-    *) APT_PKGS+=(xdotool xclip wl-clipboard) ;;
-esac
 
-skip_model=false
+with_model=false
 cpu_only=false
 [[ ! -f "$SPEAK_HOME/local-cpu" ]] || cpu_only=true
 update_only=false
 for arg in "$@"; do
     case "$arg" in
-        --no-model) skip_model=true ;;
+        --with-model) with_model=true ;;
+        --no-model) ;;   # the default now; kept so old command lines still work
         --cpu) cpu_only=true ;;
         --gpu) cpu_only=false ;;
         --update) update_only=true ;;
-        *) printf 'Usage: %s [--no-model] [--cpu|--gpu] [--update]\n' "$0" >&2; exit 2 ;;
+        *) printf 'Usage: %s [--with-model] [--cpu|--gpu] [--update]\n' "$0" >&2; exit 2 ;;
     esac
 done
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
+
+is_gnome() { [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; }
+
+# System packages ---------------------------------------------------------
+# apt, dnf, pacman or zypper; SPEAK_PKG_MANAGER overrides the guess (or `none` skips the step).
+detect_pkg_manager() {
+    if [[ -n "${SPEAK_PKG_MANAGER:-}" ]]; then
+        printf '%s' "$SPEAK_PKG_MANAGER"
+        return
+    fi
+    local pm
+    for pm in apt-get dnf pacman zypper; do
+        if command -v "$pm" >/dev/null; then
+            printf '%s' "${pm%-get}"
+            return
+        fi
+    done
+    printf none
+}
+
+# One entry per need, "what it is for:package|alternative", in this package manager's names.
+set_deps() {
+    case "$1" in
+        apt) DEPS=("curl:curl" "ffmpeg:ffmpeg" "notify-send:libnotify-bin"
+            "pactl, paplay and parec:pulseaudio-utils" "Python venv:python3-venv" "PyGObject:python3-gi"
+            "PyGObject cairo:python3-gi-cairo" "GTK 3 typelib:gir1.2-gtk-3.0" "GTK 4 typelib:gir1.2-gtk-4.0"
+            "libadwaita typelib:gir1.2-adw-1"
+            "AppIndicator typelib:gir1.2-ayatanaappindicator3-0.1|gir1.2-appindicator3-0.1"
+            "Vulkan loader:libvulkan1") ;;
+        dnf) DEPS=("curl:curl" "ffmpeg:ffmpeg|ffmpeg-free" "notify-send:libnotify"
+            "pactl, paplay and parec:pulseaudio-utils" "Python:python3" "PyGObject with cairo:python3-gobject"
+            "GTK 3:gtk3" "GTK 4:gtk4" "libadwaita:libadwaita"
+            "AppIndicator typelib:libayatana-appindicator-gtk3|libappindicator-gtk3"
+            "Vulkan loader:vulkan-loader") ;;
+        pacman) DEPS=("curl:curl" "ffmpeg:ffmpeg" "notify-send:libnotify" "pactl, paplay and parec:libpulse"
+            "Python:python" "PyGObject:python-gobject" "PyGObject cairo:python-cairo" "GTK 3:gtk3" "GTK 4:gtk4"
+            "libadwaita:libadwaita" "AppIndicator typelib:libayatana-appindicator|libappindicator-gtk3"
+            "Vulkan loader:vulkan-icd-loader") ;;
+        zypper) DEPS=("curl:curl" "ffmpeg:ffmpeg" "notify-send:libnotify-tools"
+            "pactl, paplay and parec:pulseaudio-utils" "Python:python3" "PyGObject:python3-gobject"
+            "PyGObject cairo:python3-gobject-cairo" "PyGObject GTK overrides:python3-gobject-Gdk"
+            "GTK 3 typelib:typelib-1_0-Gtk-3_0" "GTK 4 typelib:typelib-1_0-Gtk-4_0"
+            "libadwaita typelib:typelib-1_0-Adw-1"
+            "AppIndicator typelib:typelib-1_0-AyatanaAppIndicator3-0_1|typelib-1_0-AppIndicator3-0_1"
+            "Vulkan loader:libvulkan1") ;;
+        *) DEPS=() ;;
+    esac
+    # The same names everywhere. Without a known session, both sets.
+    case "${XDG_SESSION_TYPE:-}" in
+        x11) DEPS+=("X11 paste:xdotool" "X11 clipboard:xclip") ;;
+        wayland) DEPS+=("Wayland clipboard:wl-clipboard") ;;
+        *) DEPS+=("X11 paste:xdotool" "X11 clipboard:xclip" "Wayland clipboard:wl-clipboard") ;;
+    esac
+}
+
+pkg_installed() {
+    case "$1" in
+        apt) [[ $'\n'"$(dpkg -s "$2" 2>/dev/null)" == *$'\nStatus: install ok installed'* ]] ;;
+        dnf|zypper) rpm -q --whatprovides "$2" >/dev/null 2>&1 ;;
+        pacman) pacman -T "$2" >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
+pkg_available() {
+    case "$1" in
+        apt) [[ "$(LC_ALL=C apt-cache policy "$2" 2>/dev/null)" =~ Candidate:\ [^\(] ]] ;;
+        dnf) [[ -n "$(dnf -q repoquery --whatprovides "$2" 2>/dev/null)" ]] ;;
+        pacman) pacman -Si "$2" >/dev/null 2>&1 ;;
+        zypper) zypper -q --non-interactive search --provides --match-exact "$2" >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Fresh package lists, so the availability check is right. pacman stays as it is: -Sy without -u
+# would make a partial upgrade.
+pkg_refresh() {
+    case "$1" in
+        apt) "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq ;;
+        dnf) "${SUDO[@]}" dnf -q makecache ;;
+        zypper) "${SUDO[@]}" zypper --non-interactive --quiet refresh ;;
+    esac
+}
+
+pkg_install_cmd() {
+    case "$1" in
+        apt) PKG_CMD=(env DEBIAN_FRONTEND=noninteractive apt-get install -y) ;;
+        dnf) PKG_CMD=(dnf install -y) ;;
+        pacman) PKG_CMD=(pacman -S --needed --noconfirm) ;;
+        zypper) PKG_CMD=(zypper --non-interactive install) ;;
+        *) PKG_CMD=() ;;
+    esac
+}
+
+# What to do when none of an entry's packages can be installed.
+unavailable_hint() {
+    local pm="$1" need="$2" names="$3"
+    case "$pm:$need" in
+        dnf:ffmpeg) warn "ffmpeg is not in your enabled repositories. On Fedora: sudo dnf install ffmpeg-free," \
+            "or enable RPM Fusion (https://rpmfusion.org/Configuration) and run sudo dnf install ffmpeg." \
+            "On RHEL, Alma or Rocky enable EPEL and RPM Fusion first. Then run this installer again." ;;
+        pacman:*) warn "$need: ${names//|/ or } is not in the pacman sync database. Run sudo pacman -Syu," \
+            "then this installer again." ;;
+        *) warn "$need: ${names//|/ or } is not available from $pm. Install it (or your distro's equivalent)" \
+            "yourself, then run this installer again." ;;
+    esac
+}
+
+# Fills MISSING with the entries that no installed package covers.
+find_missing() {
+    local entry name installed
+    local -a names
+    MISSING=()
+    for entry in "${DEPS[@]}"; do
+        installed=false
+        IFS='|' read -r -a names <<<"${entry#*:}"
+        for name in "${names[@]}"; do
+            if pkg_installed "$1" "$name"; then installed=true; break; fi
+        done
+        "$installed" || MISSING+=("$entry")
+    done
+}
+
+DEPS_OK=true
+install_system_packages() {
+    local pm entry name picked
+    local -a names want=() SUDO=(sudo) PKG_CMD=()
+    pm="$(detect_pkg_manager)"
+    case "$pm" in
+        apt|dnf|pacman|zypper) ;;
+        none)
+            warn "No apt, dnf, pacman or zypper found; make sure these are installed: curl, ffmpeg, notify-send," \
+                "pactl/paplay/parec, Python 3 with venv, PyGObject with cairo, the GTK 3, GTK 4, libadwaita and" \
+                "AppIndicator typelibs, the Vulkan loader, and wl-clipboard (Wayland) or xdotool and xclip (X11)."
+            return ;;
+        *) warn "Unknown SPEAK_PKG_MANAGER=$pm (use apt, dnf, pacman, zypper or none)"; exit 2 ;;
+    esac
+    set_deps "$pm"
+    find_missing "$pm"
+    if [[ ${#MISSING[@]} -eq 0 ]]; then
+        say "System packages already present."
+        return
+    fi
+    if "$update_only"; then
+        local list=()
+        for entry in "${MISSING[@]}"; do list+=("${entry#*:}"); done
+        warn "Missing system packages: ${list[*]//|/ or }. Run $REPO_DIR/install.sh (without --update) to install them."
+        return
+    fi
+    [[ "$(id -u)" -ne 0 ]] || SUDO=()
+    if [[ ${#SUDO[@]} -gt 0 ]] && ! command -v sudo >/dev/null; then
+        warn "sudo is not installed; install the missing packages as root, then run this installer again."
+        DEPS_OK=false
+        return
+    fi
+    if [[ "$pm" != pacman ]]; then
+        say "Refreshing the package lists to install what is missing${SUDO:+ (sudo)}"
+        pkg_refresh "$pm" || warn "Could not refresh the package lists; trying with the ones there are."
+    fi
+    for entry in "${MISSING[@]}"; do
+        IFS='|' read -r -a names <<<"${entry#*:}"
+        picked=
+        for name in "${names[@]}"; do
+            if pkg_available "$pm" "$name"; then picked="$name"; break; fi
+        done
+        if [[ -n "$picked" ]]; then
+            want+=("$picked")
+        else
+            unavailable_hint "$pm" "${entry%%:*}" "${entry#*:}"
+        fi
+    done
+    if [[ ${#want[@]} -gt 0 ]]; then
+        pkg_install_cmd "$pm"
+        say "Installing system packages: ${SUDO[*]}${SUDO:+ }${PKG_CMD[*]} ${want[*]}"
+        "${SUDO[@]}" "${PKG_CMD[@]}" "${want[@]}" || warn "The package install failed (see above)."
+    fi
+    find_missing "$pm"
+    if [[ ${#MISSING[@]} -gt 0 ]]; then
+        DEPS_OK=false
+        for entry in "${MISSING[@]}"; do warn "Still missing: ${entry%%:*} (${entry#*:})"; done
+    fi
+}
 
 install_script() {
     local staging
@@ -44,10 +220,15 @@ install_script() {
 }
 
 install_scripts() {
+    mkdir -p "$SPEAK_HOME" "$BIN_DIR"
     install_script "$REPO_DIR/transcribe.py" "$SPEAK_HOME/transcribe.py"
     install_script "$REPO_DIR/press_keys.py" "$SPEAK_HOME/press_keys.py"
     install_script "$REPO_DIR/mute_mics.py" "$SPEAK_HOME/mute_mics.py"
     install_script "$REPO_DIR/live.py" "$SPEAK_HOME/live.py"
+    # `speak update` runs get.sh and needs to know where this copy came from.
+    install_script "$REPO_DIR/get.sh" "$SPEAK_HOME/get.sh"
+    install -m 0644 "$REPO_DIR/VERSION" "$SPEAK_HOME/VERSION"
+    printf '%s\n' "$REPO_DIR" > "$SPEAK_HOME/source"
     install_script "$REPO_DIR/bin/speak" "$BIN_DIR/speak"
     install_script "$REPO_DIR/bin/speak-indicator" "$BIN_DIR/speak-indicator"
     install_script "$REPO_DIR/bin/speak-app" "$BIN_DIR/speak-app"
@@ -125,7 +306,7 @@ migrate_old_name() {
 }
 
 register_shortcuts() {
-    if command -v gsettings >/dev/null && [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
+    if command -v gsettings >/dev/null && is_gnome; then
         say "Registering GNOME shortcuts"
         register_shortcut() {
             python3 - "$@" <<'PY'
@@ -176,7 +357,33 @@ PY
             "$BIN_DIR/$OLD cancel"
         remove_talk_shortcut
     else
-        warn "Not a GNOME session — bind $BIN_DIR/speak to a key yourself."
+        shortcut_help
+    fi
+}
+
+# Outside GNOME the desktop's own settings bind the keys.
+shortcut_help() {
+    if is_gnome; then
+        warn "gsettings not found, so no shortcuts were registered. Bind these two commands to keys yourself:"
+    else
+        warn "Not GNOME (XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-unset}), so no shortcuts were registered." \
+            "Bind these two commands to keys yourself:"
+    fi
+    cat <<EOF
+    Start or stop dictation:  $BIN_DIR/speak
+    Discard the recording:    $BIN_DIR/speak cancel
+  KDE Plasma: System Settings -> Keyboard -> Shortcuts -> Add New -> Application -> Speak, then give its
+    actions "Start or stop dictation" and "Discard the recording" a key each.
+  Sway (~/.config/sway/config):
+    bindsym Ctrl+Alt+space exec $BIN_DIR/speak
+    bindsym Ctrl+Shift+Alt+space exec $BIN_DIR/speak cancel
+  Hyprland (~/.config/hypr/hyprland.conf):
+    bind = CTRL ALT, space, exec, $BIN_DIR/speak
+    bind = CTRL SHIFT ALT, space, exec, $BIN_DIR/speak cancel
+EOF
+    if [[ "${XDG_SESSION_TYPE:-}" == wayland ]] && ! is_gnome; then
+        warn "Auto-paste on Wayland works on GNOME only for now: here the text stays on the clipboard," \
+            "paste it with Ctrl+V or Shift+Insert."
     fi
 }
 
@@ -203,35 +410,42 @@ install_engine() {
     "$SPEAK_HOME/venv/bin/pip" install -q -r "$REPO_DIR/requirements.txt"
 }
 
+model_note() {
+    if [[ ! -d "$SPEAK_HOME/models" ]] || [[ -z "$(ls -A "$SPEAK_HOME/models" 2>/dev/null)" ]]; then
+        say "The local model (2.4 GB) downloads when it is first needed; to fetch it now: speak --download-model"
+    fi
+}
+
+finish() {
+    local version
+    version="$(cat "$SPEAK_HOME/VERSION")"
+    if ! "$DEPS_OK"; then
+        warn "speak $version is installed, but the system packages above are missing; it will not work until" \
+            "they are installed. Then run this installer again."
+        exit 1
+    fi
+    say "$1 speak $version. Run speak --configure openai (or gemini, ...) to enable cloud dictation."
+}
+
 migrate_old_name
 if "$update_only"; then
     if [[ ! -x "$SPEAK_HOME/venv/bin/python" || ! -f "$SPEAK_HOME/transcribe.py" ]]; then
-        warn "No existing install found. Run ./install.sh --no-model first."
+        warn "No existing install found. Run $REPO_DIR/install.sh first."
         exit 1
     fi
+    install_system_packages   # only reports what is missing
     install_engine
     install_scripts
     register_shortcuts
     write_autostart
     restart_indicator
-    say "Updated; the local model downloads on its first use. Run speak --configure gemini to enable cloud dictation."
+    model_note
+    finish Updated
     exit
 fi
 
-# 1) System packages -----------------------------------------------------
-missing=()
-for p in "${APT_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
-if [ "${#missing[@]}" -gt 0 ]; then
-    if command -v apt-get >/dev/null; then
-        say "Installing system packages (sudo): ${missing[*]}"
-        sudo apt-get update
-        sudo apt-get install -y "${missing[@]}"
-    else
-        warn "Not an apt system. Install equivalents of: ${missing[*]}"
-    fi
-else
-    say "System packages already present."
-fi
+# 1) System packages (the only step that uses sudo) ---------------------
+install_system_packages
 
 # 2) Python venv + local engine -----------------------------------------
 say "Creating venv at $SPEAK_HOME/venv"
@@ -246,18 +460,20 @@ if "$cpu_only"; then touch "$SPEAK_HOME/local-cpu"; else rm -f "$SPEAK_HOME/loca
 say "Installing scripts"
 install_scripts
 
-# 4) Pre-download the model (skip with --no-model) ----------------------
-if ! "$skip_model"; then
+# 4) The local model only with --with-model; otherwise on first use -----
+if "$with_model"; then
     say "Downloading the local model (Cohere Transcribe 2, 2.4 GB; once)"
     "$SPEAK_HOME/venv/bin/python" "$SPEAK_HOME/transcribe.py" --download-model
+else
+    model_note
 fi
 
-# 5) GNOME keyboard shortcut (idempotent) -------------------------------
+# 5) Keyboard shortcuts on GNOME, instructions elsewhere (idempotent) ---
 register_shortcuts
 
 # 6) Top-bar status indicator -------------------------------------------
-# The indicator needs an AppIndicator/SNI GNOME extension to be visible.
-if command -v gnome-extensions >/dev/null; then
+# On GNOME it needs an AppIndicator/SNI extension to be visible.
+if is_gnome && command -v gnome-extensions >/dev/null; then
     for ext in ubuntu-appindicators@ubuntu.com appindicatorsupport@rgcjonas.gmail.com; do
         if gnome-extensions list 2>/dev/null | grep -qx "$ext"; then
             gnome-extensions enable "$ext" 2>/dev/null \
@@ -271,4 +487,5 @@ fi
 write_autostart
 restart_indicator
 
-say "Done. Make sure $BIN_DIR is on your PATH, then press the shortcut to dictate."
+say "Make sure $BIN_DIR is on your PATH, then press the shortcut to dictate."
+finish Installed

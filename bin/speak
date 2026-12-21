@@ -4,6 +4,8 @@
 #   speak          toggle dictation (bind this to a shortcut)
 #   speak cancel   throw the recording away, or stop a running transcription
 #   speak app      open the window
+#   speak update   install the latest release (or `git pull` a checkout install)
+#   speak version  print the installed version
 set -euo pipefail
 
 SPEAK_HOME="$HOME/.local/share/speak"
@@ -12,9 +14,26 @@ TR_SCRIPT="$SPEAK_HOME/transcribe.py"
 LOG="$SPEAK_HOME/last-run.log"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/speak/config.json"
 
+# The same path as the curl | bash install: get.sh fetches the latest release and runs its
+# install.sh --update. An install from a git checkout pulls that checkout instead.
+update() {
+    local src before
+    src="$(cat "$SPEAK_HOME/source" 2>/dev/null)" || src=
+    if [[ -n "$src" && "$src" != "$SPEAK_HOME/src" && -e "$src/.git" ]]; then
+        before="$(cat "$SPEAK_HOME/VERSION" 2>/dev/null || echo unknown)"
+        printf 'Updating the git checkout %s\n' "$src"
+        git -C "$src" pull --ff-only
+        printf 'speak %s -> %s\n' "$before" "$(cat "$src/VERSION" 2>/dev/null || echo unknown)"
+        exec bash "$src/install.sh" --update "$@"
+    fi
+    exec bash "$SPEAK_HOME/get.sh" --update "$@"
+}
+
 case "${1:-}" in
     ""|cancel) ;;
     app) exec "$HOME/.local/bin/speak-app" ;;
+    version|--version) printf 'speak %s\n' "$(cat "$SPEAK_HOME/VERSION" 2>/dev/null || echo unknown)"; exit 0 ;;
+    update) shift; update "$@" ;;
     *) exec "$VENV_PY" "$TR_SCRIPT" "$@" ;;
 esac
 
@@ -214,12 +233,23 @@ if [ -f "$PIDFILE" ]; then
             notify "Clipboard failed — see $LOG"
             exit 1
         fi
-        paste=(/usr/bin/python3 "$SPEAK_HOME/press_keys.py" "${SPEAK_PASTE_KEY:-shift+insert}")
+        # press_keys.py talks to GNOME's mutter. Other Wayland desktops have no layout-safe way to
+        # press keys for us yet, so the text stays on the clipboard there.
+        if [[ -n "${XDG_CURRENT_DESKTOP:-}" && "$XDG_CURRENT_DESKTOP" != *GNOME* ]]; then
+            paste=()
+        else
+            paste=(/usr/bin/python3 "$SPEAK_HOME/press_keys.py" "${SPEAK_PASTE_KEY:-shift+insert}")
+        fi
     fi
     # Written by transcribe.py's save_config, so the format is fixed.
     if grep -q '"auto_paste": "off"' "$CONFIG" 2>/dev/null; then
         play "$SND/complete.oga"
         notify "✓ On the clipboard: ${text:0:80}"
+        exit 0
+    fi
+    if [[ ${#paste[@]} -eq 0 ]]; then
+        play "$SND/complete.oga"
+        notify "✓ On the clipboard, paste with Ctrl+V (auto-paste needs GNOME on Wayland): ${text:0:80}"
         exit 0
     fi
     sleep 0.2
