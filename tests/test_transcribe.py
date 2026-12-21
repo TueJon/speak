@@ -61,7 +61,7 @@ class CloudTranscriptionTests(unittest.TestCase):
 
     def test_cloud_failure_uses_the_same_recording_locally(self):
         with TemporaryDirectory() as directory, patch.dict(
-            "os.environ", {"XDG_CONFIG_HOME": directory, "WD_BACKEND": "gemini", "GEMINI_API_KEY": "key"},
+            "os.environ", {"XDG_CONFIG_HOME": directory, "SPEAK_BACKEND": "gemini", "GEMINI_API_KEY": "key"},
             clear=True,
         ):
             audio = Path(directory) / "recording.wav"
@@ -85,7 +85,7 @@ class CloudTranscriptionTests(unittest.TestCase):
             return results[provider]
 
         with TemporaryDirectory() as directory, patch.dict(
-            "os.environ", {"XDG_CONFIG_HOME": directory, "WD_BACKEND": backend,
+            "os.environ", {"XDG_CONFIG_HOME": directory, "SPEAK_BACKEND": backend,
                            **{name: "key" for name in transcribe.KEY_NAMES.values()}}, clear=True,
         ), patch.object(transcribe, "cloud_transcribe", side_effect=cloud), \
                 patch.object(transcribe, "local_transcribe", return_value="lokal"), \
@@ -177,7 +177,7 @@ class CloudTranscriptionTests(unittest.TestCase):
 
     def test_long_recordings_stay_local(self):
         with TemporaryDirectory() as directory, patch.dict(
-            "os.environ", {"XDG_CONFIG_HOME": directory, "WD_BACKEND": "openai", "OPENAI_API_KEY": "key"},
+            "os.environ", {"XDG_CONFIG_HOME": directory, "SPEAK_BACKEND": "openai", "OPENAI_API_KEY": "key"},
             clear=True,
         ), patch.object(transcribe, "openai_transcribe") as cloud, \
                 patch.object(transcribe, "local_transcribe", return_value="lokal"), \
@@ -212,7 +212,7 @@ class CloudTranscriptionTests(unittest.TestCase):
             transcribe.set_auto_paste(False)
             self.assertFalse(transcribe.auto_paste())
             self.assertEqual(transcribe.read_config()["backend"], "openai")
-            # bin/whisper-dictate greps for exactly this.
+            # bin/speak greps for exactly this.
             self.assertIn('"auto_paste": "off"', transcribe.config_path().read_text())
 
     def test_shortcuts_are_shown_the_way_people_read_them(self):

@@ -1,0 +1,130 @@
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+
+REPO = Path(__file__).resolve().parents[1]
+
+FAKE_PACTL = """#!{python}
+import json, sys
+from pathlib import Path
+db = Path({db!r})
+streams = json.loads(db.read_text())
+args = sys.argv[1:]
+if args == ["-f", "json", "list", "source-outputs"]:
+    print(json.dumps(streams))
+elif args[0] == "set-source-output-mute":
+    for s in streams:
+        if s["index"] == int(args[1]):
+            s["mute"] = args[2] == "1"
+            break
+    else:
+        sys.exit("no such stream")
+    db.write_text(json.dumps(streams))
+else:
+    sys.exit("unexpected: " + " ".join(args))
+"""
+
+
+def stream(index, binary, mute=False):
+    return {"index": index, "mute": mute, "properties": {"application.process.binary": binary}}
+
+
+class MuteDiscordTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.db = root / "streams.json"
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        pactl = bin_dir / "pactl"
+        pactl.write_text(FAKE_PACTL.format(python=sys.executable, db=str(self.db)))
+        pactl.chmod(0o755)
+        self.env = os.environ | {"PATH": f"{bin_dir}:{os.environ['PATH']}",
+                                 "XDG_RUNTIME_DIR": str(root / "run")}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def hook(self, action):
+        subprocess.run([sys.executable, str(REPO / "hooks/mute-discord"), action],
+                       env=self.env, check=True, timeout=10)
+
+    def mutes(self):
+        return {s["index"]: s["mute"] for s in json.loads(self.db.read_text())}
+
+    def test_mutes_only_discord_and_keeps_a_manual_mute(self):
+        self.db.write_text(json.dumps([
+            stream(1, "Discord"), stream(2, "ffmpeg"), stream(3, "Discord", mute=True),
+            stream(4, "chrome")]))
+        self.hook("start")
+        self.assertEqual(self.mutes(), {1: True, 2: False, 3: True, 4: False})
+        self.hook("stop")
+        self.assertEqual(self.mutes(), {1: False, 2: False, 3: True, 4: False})
+
+    def test_stop_without_start_and_without_discord_does_nothing(self):
+        self.db.write_text(json.dumps([stream(1, "Discord", mute=True), stream(2, "firefox")]))
+        self.hook("stop")
+        self.hook("start")
+        self.hook("stop")
+        self.assertEqual(self.mutes(), {1: True, 2: False})
+
+    def test_reused_index_of_another_program_is_not_unmuted(self):
+        self.db.write_text(json.dumps([stream(1, "Discord")]))
+        self.hook("start")
+        self.db.write_text(json.dumps([stream(1, "obs", mute=True)]))
+        self.hook("stop")
+        self.assertEqual(self.mutes(), {1: True})
+
+
+class WrapperHookTests(unittest.TestCase):
+    def test_hooks_run_around_the_recording_and_a_failing_hook_is_ignored(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / "app"
+            venv_bin = app / "venv" / "bin"
+            venv_bin.mkdir(parents=True)
+            (venv_bin / "python").write_text("#!/bin/sh\nexit 0\n")
+            (venv_bin / "python").chmod(0o755)
+            wrapper = root / "speak"
+            wrapper.write_text((REPO / "bin/speak").read_text().replace(
+                "$HOME/.local/share/speak", str(app)))
+            recorder = root / "recorder.py"
+            recorder.write_text(
+                "import signal, sys, time\n"
+                "from pathlib import Path\n"
+                "signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n"
+                "Path(sys.argv[-1]).write_bytes(b'audio')\n"
+                "while True: time.sleep(0.1)\n")
+            shims = root / "shims.bash"
+            shims.write_text(
+                'ffmpeg() { exec -a ffmpeg "$SPEAK_TEST_PYTHON" "$SPEAK_TEST_ROOT/recorder.py" "$@"; }\n'
+                "notify-send() { :; }\n"
+                "paplay() { :; }\n")
+            hooks = root / "config" / "speak" / "hooks.d"
+            hooks.mkdir(parents=True)
+            events = root / "events"
+            (hooks / "10-record").write_text(f'#!/bin/sh\necho "$*" >> {events}\n')
+            (hooks / "20-broken").write_text("#!/bin/sh\nexit 1\n")
+            (hooks / "30-not-executable").write_text(f"#!/bin/sh\necho bad >> {events}\n")
+            for name in ("10-record", "20-broken"):
+                (hooks / name).chmod(0o755)
+            env = os.environ | {
+                "BASH_ENV": str(shims), "SPEAK_TEST_ROOT": str(root),
+                "SPEAK_TEST_PYTHON": sys.executable, "XDG_RUNTIME_DIR": str(root / "run"),
+                "XDG_CONFIG_HOME": str(root / "config"),
+            }
+            subprocess.run(["bash", str(wrapper)], env=env, check=True, timeout=10)
+            self.assertEqual(events.read_text(), "start dictate\n")
+            subprocess.run(["bash", str(wrapper), "cancel"], env=env, check=True, timeout=10)
+            self.assertEqual(events.read_text(), "start dictate\nstop dictate\n")
+            log = (root / "run" / "speak" / "hooks.log").read_text()
+            self.assertIn("20-broken start dictate failed", log)
+
+
+if __name__ == "__main__":
+    unittest.main()

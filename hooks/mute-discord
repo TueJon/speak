@@ -1,0 +1,90 @@
+#!/usr/bin/python3
+"""speak hook: mute Discord's microphone while you dictate or talk.
+
+The people in your voice channel hear nothing, and you still hear them. Only
+Discord's own microphone stream is muted (PulseAudio or PipeWire), so the mute
+icon in Discord does not change. A stream you had muted yourself stays muted.
+
+    mute-discord start   mute every unmuted Discord microphone stream
+    mute-discord stop    unmute exactly the streams that start muted
+
+SPEAK_DISCORD_APPS overrides which programs count as Discord (a regular
+expression matched against the program name, case-insensitive).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+APPS = re.compile(
+    os.environ.get("SPEAK_DISCORD_APPS", r"discord(ptb|canary)?|vesktop|webcord|legcord|armcord"),
+    re.IGNORECASE)
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/speak-{os.getuid()}"
+STATE = Path(RUNTIME) / "speak" / "discord-muted.json"
+
+
+def discord_streams():
+    out = subprocess.run(["pactl", "-f", "json", "list", "source-outputs"],
+                         check=True, capture_output=True, text=True, timeout=2).stdout
+    streams = {}
+    for stream in json.loads(out or "[]"):
+        binary = stream.get("properties", {}).get("application.process.binary", "")
+        if APPS.fullmatch(binary):
+            streams[stream["index"]] = stream.get("mute", False)
+    return streams
+
+
+def set_mute(index, mute):
+    subprocess.run(["pactl", "set-source-output-mute", str(index), "1" if mute else "0"],
+                   check=True, timeout=2)
+
+
+def load_state():
+    try:
+        return set(json.loads(STATE.read_text()))
+    except (OSError, ValueError):
+        return set()
+
+
+def save_state(indices):
+    if not indices:
+        STATE.unlink(missing_ok=True)
+        return
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(sorted(indices)))
+    tmp.replace(STATE)
+
+
+def start():
+    # A start without a stop (crash) keeps the earlier list, so stop still undoes it.
+    muted = load_state()
+    for index, is_muted in discord_streams().items():
+        if not is_muted:
+            set_mute(index, True)
+            muted.add(index)
+    save_state(muted)
+
+
+def stop():
+    muted = load_state()
+    left = set()
+    # An index can be reused by another program, so only Discord streams are unmuted.
+    for index in muted & discord_streams().keys():
+        try:
+            set_mute(index, False)
+        except subprocess.SubprocessError:
+            left.add(index)
+    save_state(left)
+
+
+if __name__ == "__main__":
+    action = sys.argv[1] if len(sys.argv) > 1 else ""
+    if action == "start":
+        start()
+    elif action == "stop":
+        stop()
+    else:
+        sys.exit(__doc__)

@@ -62,7 +62,7 @@ class NoRedirects(HTTPRedirectHandler):
 
 def config_path():
     root = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(root) / "whisper-dictate" / "config.json"
+    return Path(root) / "speak" / "config.json"
 
 
 def shortcut_label(accelerator):
@@ -84,7 +84,7 @@ def shortcuts():
     for path in Gio.Settings.new(base).get_strv("custom-keybindings"):
         entry = Gio.Settings.new_with_path(f"{base}.custom-keybinding", path)
         program, _, action = entry.get_string("command").strip().partition(" ")
-        if program.endswith("/whisper-dictate") and action in ("", "talk"):
+        if program.endswith("/speak") and action in ("", "talk"):
             found[action or "dictate"] = shortcut_label(entry.get_string("binding"))
     return found
 
@@ -103,7 +103,7 @@ def vocabulary_path():
 
 def history_path():
     root = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
-    return Path(root) / "whisper-dictate" / "history.jsonl"
+    return Path(root) / "speak" / "history.jsonl"
 
 
 def data_dir():
@@ -112,10 +112,10 @@ def data_dir():
 
 def runtime_dir():
     runtime = os.environ.get("XDG_RUNTIME_DIR")
-    path = Path(runtime) / "whisper-dictate" if runtime else Path(f"/tmp/whisper-dictate-{os.getuid()}")
+    path = Path(runtime) / "speak" if runtime else Path(f"/tmp/speak-{os.getuid()}")
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.is_symlink() or path.stat().st_uid != os.getuid():
-        raise OSError("Whisper Dictate runtime directory is unsafe.")
+        raise OSError("Speak runtime directory is unsafe.")
     return path
 
 
@@ -214,7 +214,7 @@ def configure(provider):
             config[key_name] = key
     config["backend"] = provider
     save_config(config)
-    print(f"Whisper Dictate backend: {provider}")
+    print(f"Speak backend: {provider}")
 
 
 def reason(exc):
@@ -259,7 +259,7 @@ def text_of(result):
 
 
 def post_json(url, headers, body, timeout, method="POST"):
-    request = Request(url, data=body, headers={"User-Agent": "Whisper-Dictate/1", **headers}, method=method)
+    request = Request(url, data=body, headers={"User-Agent": "Speak/1", **headers}, method=method)
     try:
         with build_opener(NoRedirects).open(request, timeout=timeout) as response:
             data = {} if response.status == 204 else json.load(response)
@@ -361,7 +361,7 @@ def soniox_transcribe(audio, key, lang, timeout, vocabulary=()):
             try:
                 call("DELETE", path)
             except CloudError as exc:
-                print(f"[whisper-dictate] soniox: could not delete {path}: {exc}", file=sys.stderr)
+                print(f"[speak] soniox: could not delete {path}: {exc}", file=sys.stderr)
 
 
 def deepgram_transcribe(audio, key, lang, timeout, vocabulary=()):
@@ -401,13 +401,13 @@ def load_local_model():
     import transcribe_cpp
 
     path = ensure_local_model()
-    device = "cpu" if (data_dir() / "local-cpu").exists() else os.environ.get("WD_DEVICE", "auto")
+    device = "cpu" if (data_dir() / "local-cpu").exists() else os.environ.get("SPEAK_DEVICE", "auto")
     try:
         model = transcribe_cpp.Model(path, backend=device)
     except Exception as exc:
         if device == "cpu":
             raise
-        print(f"[whisper-dictate] GPU load failed: {exc!r}. Using the CPU.", file=sys.stderr)
+        print(f"[speak] GPU load failed: {exc!r}. Using the CPU.", file=sys.stderr)
         model = transcribe_cpp.Model(path, backend="cpu")
     session = model.session()
 
@@ -496,11 +496,11 @@ def local_transcribe(audio, lang):
 
 def report_fallback(problems):
     detail = f"{'; '.join(problems)}. Using the local model."
-    print(f"[whisper-dictate] {detail}", file=sys.stderr)
-    if os.environ.get("WD_DESKTOP") == "1":
+    print(f"[speak] {detail}", file=sys.stderr)
+    if os.environ.get("SPEAK_DESKTOP") == "1":
         try:
             subprocess.run(
-                ["notify-send", "-a", "Whisper Dictate", "Cloud dictation unavailable", detail],
+                ["notify-send", "-a", "Speak", "Cloud dictation unavailable", detail],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1, check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -527,7 +527,7 @@ def preload():
 
 
 def selected_backend(config):
-    provider = os.environ.get("WD_BACKEND", config.get("backend", "local"))
+    provider = os.environ.get("SPEAK_BACKEND", config.get("backend", "local"))
     if provider not in PROVIDERS:
         raise ValueError(f"Unknown backend. Choose one of: {', '.join(PROVIDERS)}")
     return provider
@@ -540,9 +540,9 @@ def cloud_transcribe(provider, audio, config, lang):
     size = audio.stat().st_size
     if size > CLOUD_MAX_BYTES:
         raise CloudError(TOO_LONG)
-    timeout = float(os.environ.get("WD_CLOUD_TIMEOUT", min(120, max(12, size / 64_000))))
+    timeout = float(os.environ.get("SPEAK_CLOUD_TIMEOUT", min(120, max(12, size / 64_000))))
     if not 0 < timeout <= 300:
-        raise ValueError("WD_CLOUD_TIMEOUT must be between 0 and 300 seconds.")
+        raise ValueError("SPEAK_CLOUD_TIMEOUT must be between 0 and 300 seconds.")
     connect(provider)
     backend = {"openai": openai_transcribe, "gemini": gemini_transcribe, "elevenlabs": elevenlabs_transcribe,
                "soniox": soniox_transcribe, "deepgram": deepgram_transcribe}[provider]
@@ -561,7 +561,7 @@ def transcribe(audio):
     """Return the text and the engine that produced it."""
     config = read_config()
     order = cloud_order(config)
-    lang = os.environ.get("WD_LANG", "").strip() or None
+    lang = os.environ.get("SPEAK_LANG", "").strip() or None
     if is_silent(audio):
         return "", "silence"
     problems, unreachable = [], 0
@@ -577,7 +577,7 @@ def transcribe(audio):
                 break
         else:
             if problems:
-                print(f"[whisper-dictate] {'; '.join(problems)}. Used {provider}.", file=sys.stderr)
+                print(f"[speak] {'; '.join(problems)}. Used {provider}.", file=sys.stderr)
             return text, MODELS[provider]
     if problems:
         report_fallback(problems)
@@ -587,7 +587,7 @@ def transcribe(audio):
 def compare(audio):
     """Run one clip through every usable engine, so the choice rests on the user's own voice."""
     config = read_config()
-    lang = os.environ.get("WD_LANG", "").strip() or None
+    lang = os.environ.get("SPEAK_LANG", "").strip() or None
 
     def run(provider):
         began = time.monotonic()
@@ -634,11 +634,11 @@ def main():
             began = time.monotonic()
             text, engine = transcribe(args.audio)
             text = text.strip()
-            if text and os.environ.get("WD_DESKTOP") == "1":
+            if text and os.environ.get("SPEAK_DESKTOP") == "1":
                 add_history(text, engine, time.monotonic() - began)
             sys.stdout.write(text)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
-        parser.exit(1, f"whisper-dictate: {exc}\n")
+        parser.exit(1, f"speak: {exc}\n")
 
 
 if __name__ == "__main__":
