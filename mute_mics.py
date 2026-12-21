@@ -7,16 +7,17 @@ sound settings); the microphone itself and speak's recorder stay untouched.
 A stream you had muted yourself stays muted.
 
     mute_mics.py start   mute every unmuted microphone stream open right now
-    mute_mics.py stop    unmute exactly the streams that start muted
+    mute_mics.py stop    unmute them, and streams the same apps opened meanwhile
 
 speak calls start before its recorder opens the microphone, so its own stream
-is never among them. An app that opens the microphone during the recording is
-not muted.
+is never among them. An app that first opens the microphone during the recording
+is not muted.
 
 PipeWire (WirePlumber) remembers a stream's mute per app and applies it to the
-app's next stream. If a muted stream closes during the recording, stop opens a
-short stream under the same app identity and unmutes it, so the app's next
-stream is not muted. speak's own recorder is named "Speak" and opts out of that
+app's next stream. So a stream that a muted app opens during the recording starts
+muted too; stop unmutes it. If the app has no stream left, stop opens a short one
+under the same app identity and unmutes it, so the app's next stream is not
+muted. speak's own recorder is named "Speak" and opts out of that
 memory (state.restore-props=false), so it can never start muted.
 """
 import json
@@ -62,10 +63,9 @@ def set_mute(index, mute):
 
 
 def load_state():
-    """{index: [program, identity]}; older files stored only the program."""
+    """{index: [program, identity]}, or None for a stream that was already muted before the recording."""
     try:
-        state = json.loads(STATE.read_text())
-        return {int(index): entry if isinstance(entry, list) else [entry, None] for index, entry in state.items()}
+        return {int(index): entry for index, entry in json.loads(STATE.read_text()).items()}
     except (OSError, ValueError, AttributeError):
         return {}
 
@@ -87,6 +87,8 @@ def start():
         if not is_muted:
             set_mute(index, True)
             muted[index] = [program, ident]
+        else:
+            muted.setdefault(index, None)
     save_state(muted)
 
 
@@ -110,20 +112,30 @@ def forget_mute(ident):
 
 
 def stop():
+    state = load_state()
+    muted = {index: entry for index, entry in state.items() if entry}
+    apps = [ident for _, ident in muted.values() if ident]
     left = {}
     now = streams()
-    reopened = set()
-    for index, (program, ident) in load_state().items():
+    for index, (program, is_muted, ident, _) in now.items():
         # An index can be reused by another program: only unmute the one that was muted.
-        try:
-            if index in now and now[index][0] == program:
+        ours = index in muted and muted[index][0] == program
+        # Opened during the recording by an app that start muted: PipeWire muted it from memory.
+        inherited = is_muted and index not in state and ident in apps
+        if ours or inherited:
+            try:
                 set_mute(index, False)
-            elif ident and tuple(ident) not in reopened and not any(
-                    s[2] == ident for s in now.values()):
-                reopened.add(tuple(ident))
+            except (subprocess.SubprocessError, OSError):
+                left[index] = [program, ident]
+    still_open = [ident for _, _, ident, _ in now.values()]
+    reopened = []
+    for index, (program, ident) in muted.items():
+        if ident and ident not in still_open and ident not in reopened:
+            reopened.append(ident)
+            try:
                 forget_mute(ident)
-        except (subprocess.SubprocessError, OSError):
-            left[index] = [program, ident]
+            except (subprocess.SubprocessError, OSError):
+                left[index] = [program, ident]
     save_state(left)
 
 
