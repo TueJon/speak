@@ -227,6 +227,11 @@ class Window(Adw.ApplicationWindow):
         self.paste.connect("notify::active", lambda row, _: row.get_active() != core.auto_paste()
                            and core.set_auto_paste(row.get_active()))
         output.add(self.paste)
+        self.mute = Adw.SwitchRow(title="Mute other apps while recording", active=core.mute_others(),
+                                  subtitle="Calls and other apps hear nothing while you dictate. You still hear them.")
+        self.mute.connect("notify::active", lambda row, _: row.get_active() != core.mute_others()
+                          and core.set_mute_others(row.get_active()))
+        output.add(self.mute)
         return self.column(engines, output, words, self.button("Save vocabulary", self.save_words, "pill"))
 
     def set_backend(self, check, backend):
@@ -247,6 +252,7 @@ class Window(Adw.ApplicationWindow):
         talking = (RUN / "talk.pid").exists()
         paste = core.auto_paste()
         self.paste.set_active(paste)
+        self.mute.set_active(core.mute_others())
         if (state, talking, paste) != self.state:
             self.state = (state, talking, paste)
             recording = state == "recording"

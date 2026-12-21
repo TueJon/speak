@@ -46,15 +46,10 @@ install_script() {
 install_scripts() {
     install_script "$REPO_DIR/transcribe.py" "$SPEAK_HOME/transcribe.py"
     install_script "$REPO_DIR/press_keys.py" "$SPEAK_HOME/press_keys.py"
+    install_script "$REPO_DIR/mute_mics.py" "$SPEAK_HOME/mute_mics.py"
     install_script "$REPO_DIR/bin/speak" "$BIN_DIR/speak"
     install_script "$REPO_DIR/bin/speak-indicator" "$BIN_DIR/speak-indicator"
     install_script "$REPO_DIR/bin/speak-app" "$BIN_DIR/speak-app"
-    # Bundled plugins; each is switched on by a link in ~/.config/speak/hooks.d.
-    mkdir -p "$SPEAK_HOME/hooks"
-    local hook
-    for hook in "$REPO_DIR"/hooks/*; do
-        if [[ -f "$hook" ]]; then install_script "$hook" "$SPEAK_HOME/hooks/${hook##*/}"; fi
-    done
     local apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     mkdir -p "$apps"
     cat > "$apps/at.jonastuechler.Speak.desktop" <<EOF
