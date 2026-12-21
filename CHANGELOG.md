@@ -1,0 +1,21 @@
+# Changelog
+
+## 1.0.0 (2026-12-21)
+
+First release as an app.
+
+- **Live transcription**: streams to Soniox v6 real-time or OpenAI GPT-Live-Transcribe while you speak; the top bar
+  shows the text, and it is ready about 0.3 s after the stop press. The file path stays the fallback.
+- **Discard**: Ctrl+Shift+Alt+Space throws a recording away, or stops a running transcription, with its own sound.
+- **App**: setup assistant on first start, settings for engine, live engine, models, API keys (add, test, remove),
+  microphone with a level meter, output, shortcuts and vocabulary; a statistics page with dictations, minutes, words,
+  estimated cost, tokens or billed minutes per model and a chart; icon, desktop actions, AppStream metadata.
+- **Local model on demand**: the 2.4 GB model downloads from the app with a progress bar instead of during install.
+- **Fix**: a mute that PipeWire remembered for a closed app could silence later recordings; speak's recorder now stays
+  out of that memory and resets it for apps it muted.
+- Workbench talk was removed; it belongs to the TWB Workbench.
+
+## Before 1.0
+
+Developed as whisper-dictate: cloud engines with fallback, local Cohere Transcribe 2, vocabulary, history, the
+Compare page, plugins, and muting other apps while recording.

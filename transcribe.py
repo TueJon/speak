@@ -43,6 +43,7 @@ LANGUAGES = ("de", "en")  # hints for mixed German and English dictation
 LOCAL_MODEL = "cohere-transcribe-2.0-Q8_0.gguf"
 LOCAL_MODEL_URL = ("https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/"
                    + LOCAL_MODEL)
+LOCAL_MODEL_BYTES = 2_352_361_856
 LOCAL_IDLE_SECONDS = 600  # the model server then exits and frees the GPU memory
 CLOUD_MAX_SECONDS = 600   # longer recordings stay on this machine
 CLOUD_MAX_BYTES = CLOUD_MAX_SECONDS * 32_000  # the recorder writes 32 KB/s
@@ -98,6 +99,40 @@ def shortcuts():
         if program.endswith("/speak") and action in ("", "cancel"):
             found[action or "dictate"] = shortcut_label(entry.get_string("binding"))
     return found
+
+
+# Where to get a key, for the setup assistant and Settings.
+KEY_PAGES = {"openai": "https://platform.openai.com/api-keys", "gemini": "https://aistudio.google.com/apikey",
+             "elevenlabs": "https://elevenlabs.io/app/settings/api-keys", "soniox": "https://console.soniox.com",
+             "deepgram": "https://console.deepgram.com"}
+
+
+def local_model_path():
+    return data_dir() / "models" / LOCAL_MODEL
+
+
+def local_model_ready():
+    return local_model_path().exists()
+
+
+def microphone(config=None):
+    """The PulseAudio/PipeWire source to record from; "" means the system default."""
+    config = read_config() if config is None else config
+    name = config.get("microphone", "")
+    return name if all(c.isalnum() or c in "._:-" for c in name) else ""
+
+
+def microphones():
+    """[(source name, description)] of every microphone, without the speaker monitors."""
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "sources"], capture_output=True, text=True,
+                             timeout=3, check=True).stdout
+        sources = json.loads(out or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return [(s["name"], s.get("description") or s["name"]) for s in sources
+            if isinstance(s, dict) and s.get("name") and not s["name"].endswith(".monitor")
+            and (s.get("properties") or {}).get("device.class") != "monitor"]
 
 
 def live_mode():

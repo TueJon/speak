@@ -241,8 +241,10 @@ else
     # 9>&- so ffmpeg does not inherit (and pin) the lock fd.
     # -flush_packets: the file grows as you speak, so live mode can read it. Named "Speak" and
     # kept out of PipeWire's per-app memory, so a mute stored for ffmpeg never silences it.
+    # The microphone chosen in Settings (written by transcribe.py's save_config), else the default.
+    mic="$(sed -n 's/^ *"microphone": "\([A-Za-z0-9._:-]*\)",\{0,1\}$/\1/p' "$CONFIG" 2>/dev/null | head -1)" || mic=
     PULSE_PROP='state.restore-props=false' ffmpeg -hide_banner -loglevel error -nostdin \
-        -f pulse -name Speak -i default -ac 1 -ar 16000 -flush_packets 1 "$WAV" </dev/null >/dev/null 2>&1 9>&- &
+        -f pulse -name Speak -i "${mic:-default}" -ac 1 -ar 16000 -flush_packets 1 "$WAV" </dev/null >/dev/null 2>&1 9>&- &
     rec_pid=$!
     # Keep the toggle lock until ffmpeg has exec'd. Before that, the
     # PID is our shell child but cannot be identified by recorder_running.

@@ -1,35 +1,40 @@
-# speak
+# Speak
 
-Press a shortcut, speak, press it again: the text lands at your cursor, in any
-app, terminals included. For **GNOME on Wayland or X11**.
+Press a shortcut, speak, press it again: the text lands at your cursor, in any app,
+terminals included. A dictation app for **GNOME** on Wayland or X11, on Ubuntu, Fedora,
+Debian, Arch, openSUSE and others.
 
-- **Accurate German, English and mixed tech talk** with OpenAI GPT-Transcribe,
-  biased towards your own vocabulary list. Gemini, ElevenLabs, Soniox and Deepgram
-  step in if it fails.
-- **Works offline**: Cohere Transcribe 2 runs on this PC (GPU through Vulkan, or
-  CPU). It takes over when every cloud engine fails, or does everything if you choose it.
-- **Live transcription** (switch in the top-bar menu): the audio streams while you
-  speak, the top bar shows the text as it comes, and it is ready right after you stop.
-- **A real GNOME app** with history, engines and models, API keys, vocabulary, a
-  statistics page (dictations, minutes, words, estimated cost, tokens and billed minutes
-  per model, a chart per hour, day or week), and a page that compares the engines on
-  your own voice.
-  A **top-bar icon** shows what is running.
+<p align="center">
+  <img src="docs/screenshots/dictate.png" width="32%" alt="Dictate page with history">
+  <img src="docs/screenshots/statistics.png" width="32%" alt="Statistics page with a chart">
+  <img src="docs/screenshots/settings.png" width="32%" alt="Settings with engines and live transcription">
+</p>
+
+- **Accurate** in German, English and mixed technical talk, with OpenAI GPT-Transcribe
+  and your own vocabulary. Gemini, ElevenLabs, Soniox and Deepgram step in if it fails.
+- **Live transcription**: the text appears in the top bar while you speak and is ready
+  about 0.3 s after you stop.
+- **Private if you want**: Cohere Transcribe 2 runs on your own computer (GPU or CPU),
+  offline, as the last fallback or for everything.
+- **Discard** a recording with one shortcut; nothing is sent.
+- **A proper app**: setup assistant, engines and models, API keys, microphone choice,
+  vocabulary, history, a comparison of the engines on your voice, and statistics with
+  minutes, words, estimated cost and tokens.
+- **Plays well with calls**: other apps' microphones are muted while you dictate.
 
 ## Install
 
-```bash
-git clone <this-repo> ~/dev/speak
-cd ~/dev/speak
-./install.sh                 # --no-model: fetch the 2.4 GB local model on first use
-```
+@@INSTALL@@
 
-Until December 2026 this app was called whisper-dictate; `install.sh` moves such an
-install over and keeps its config, history, model, plugins and shortcuts.
+The first start opens a short setup: pick an engine and paste its API key (or choose
+the private local model), check the microphone, done.
 
-Re-run it after `git pull`, or use `./install.sh --update` for scripts and engine
-only. `--cpu` keeps the local model off the GPU, `--gpu` undoes that. Needs Python
-3.10+.
+### Desktops
+
+| Desktop | Dictate | Paste at the cursor | Shortcuts set up by the installer | Top-bar icon |
+|---|---|---|---|---|
+| GNOME (Wayland, X11) | yes | yes | yes | yes, with the AppIndicator extension (preinstalled on Ubuntu) |
+| KDE Plasma, Sway, Hyprland and others | yes | X11: yes; Wayland: the text goes to the clipboard | no, the installer prints what to bind | where the desktop shows tray icons |
 
 ## Use
 
@@ -223,3 +228,9 @@ rm -rf ~/.local/share/speak ~/.config/speak ~/.local/state/speak
 rm -f ~/.local/share/icons/hicolor/scalable/apps/at.jonastuechler.Speak.svg ~/.local/share/metainfo/at.jonastuechler.Speak.metainfo.xml
 # then remove the Speak entries in Settings → Keyboard → Keyboard Shortcuts
 ```
+
+## Contributing and license
+
+Bug reports and tested pull requests are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[changelog](CHANGELOG.md). MIT licensed. Made by [Jonas Tüchler](https://jonastuechler.at)
+(mail@jonastuechler.at).

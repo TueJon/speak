@@ -12,6 +12,7 @@ REPO = Path(__file__).resolve().parents[1]
 HOOKS = r"""
 log() { printf '%s\n' "$*" >> "$SPEAK_TEST_ROOT/calls"; }
 ffmpeg() {
+    log "ffmpeg $*"
     exec -a ffmpeg python3 -c '
 import signal, sys, time
 signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
@@ -106,6 +107,21 @@ class CancelTests(unittest.TestCase):
         # The transcription was stopped, not left to finish.
         self.assertNotIn(b"transcribe.py", subprocess.run(["pgrep", "-af", str(self.root)],
                                                           capture_output=True).stdout)
+
+    def test_records_from_the_chosen_microphone_or_the_default(self):
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak("cancel"), 0)
+        self.assertIn("-name Speak -i default ", self.calls())
+        config = self.root / "config" / "speak" / "config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{\n  "microphone": "alsa_input.usb-Mic-00.mono-fallback"\n}\n')
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak("cancel"), 0)
+        self.assertIn("-i alsa_input.usb-Mic-00.mono-fallback ", self.calls())
+        config.write_text('{\n  "microphone": "x; touch pwned"\n}\n')
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak("cancel"), 0)
+        self.assertEqual(self.calls().count("-i default "), 2)
 
     def test_cancel_when_idle_does_nothing(self):
         self.assertEqual(self.speak("cancel"), 0)
