@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- **Fix**: an app that reopened the microphone while you dictated (for example a WhatsApp voice message in Chrome) stayed
+  muted afterwards, in every later recording too. Speak now unmutes streams that an app it muted opened meanwhile.
+
 ## 1.1.0
 
 A failed transcription no longer costs you what you said.

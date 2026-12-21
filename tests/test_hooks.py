@@ -118,6 +118,24 @@ class MuteMicsTests(unittest.TestCase):
         # A short stream under the closed app's name was opened and unmuted, so PipeWire forgets the mute.
         self.assertEqual(self.parec_log.read_text(), "application.name=Lavf62 muted=False")
 
+    def test_a_stream_reopened_during_the_recording_is_unmuted(self):
+        # PipeWire opens the app's next stream muted, because it remembers the mute of the first one.
+        chrome = "Google Chrome input"
+        for still_open in ([], [stream(1, "chrome", mute=True, name=chrome)]):
+            with self.subTest(first_stream_still_open=bool(still_open)):
+                self.db.write_text(json.dumps([stream(1, "chrome", name=chrome)]))
+                self.hook("start")
+                self.db.write_text(json.dumps(still_open + [stream(2, "chrome", mute=True, name=chrome)]))
+                self.hook("stop")
+                self.assertEqual(set(self.mutes().values()), {False})
+
+    def test_a_manual_mute_of_the_same_app_stays(self):
+        self.db.write_text(json.dumps([
+            stream(1, "chrome", name="Chrome"), stream(2, "chrome", mute=True, name="Chrome")]))
+        self.hook("start")
+        self.hook("stop")
+        self.assertEqual(self.mutes(), {1: False, 2: True})
+
     def test_speaks_own_recorder_is_never_muted(self):
         self.db.write_text(json.dumps([stream(1, "ffmpeg", name="Speak"), stream(2, "chrome", name="Chrome")]))
         self.hook("start")
