@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import gi
@@ -28,11 +29,14 @@ import transcribe as core  # noqa: E402  (installed next to the model)
 BIN = str(Path.home() / ".local/bin/speak")
 PYTHON = str(DATA / "venv/bin/python")
 RUN = core.runtime_dir()
-VERSION = "1.0"
+try:
+    VERSION = (DATA / "VERSION").read_text().strip()
+except OSError:
+    VERSION = "development"
 PROVIDERS = {"openai": "OpenAI", "gemini": "Google Gemini", "elevenlabs": "ElevenLabs", "soniox": "Soniox",
              "deepgram": "Deepgram"}
 BACKENDS = [
-    ("openai", "Best with mixed German and tech terms."),
+    ("openai", "Best with mixed languages and technical terms."),
     ("gemini", ""),
     ("elevenlabs", ""),
     ("soniox", ""),
@@ -55,6 +59,289 @@ def read(path):
 
 def launch(*args):
     subprocess.Popen([BIN, *args], start_new_session=True)
+
+
+class LevelMeter(Gtk.LevelBar):
+    """The live level of a microphone, so the user sees that speak hears them. With auto, it listens while
+    shown; otherwise only between start() and stop(), so a settings page does not keep the microphone open."""
+
+    def __init__(self, auto=True):
+        super().__init__(min_value=0, max_value=1, hexpand=True, valign=Gtk.Align.CENTER, width_request=160)
+        self.recorder = None
+        self.source = ""
+        self.auto = auto
+        if auto:
+            self.connect("map", lambda *_: self.start())
+        self.connect("unmap", lambda *_: self.stop())
+
+    def use(self, source):
+        self.source = source
+        if self.recorder or (self.auto and self.get_mapped()):
+            self.start()
+
+    def start(self):
+        self.stop()
+        command = ["parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=50",
+                   "--property=application.name=Speak", "--property=state.restore-props=false"]
+        if self.source:
+            command.append(f"--device={self.source}")
+        try:
+            self.recorder = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return
+        threading.Thread(target=self.read, args=(self.recorder,), daemon=True).start()
+
+    def read(self, recorder):
+        from array import array
+        while recorder.poll() is None:
+            chunk = recorder.stdout.read(1600)  # 50 ms
+            if not chunk:
+                break
+            samples = array("h", chunk[:len(chunk) & ~1])
+            peak = max(map(abs, samples), default=0) / 32768
+            GLib.idle_add(self.set_value, min(1.0, peak ** 0.5))  # square root: quiet speech still shows
+
+    def stop(self):
+        if self.recorder:
+            self.recorder.terminate()
+            self.recorder = None
+        self.set_value(0)
+
+
+class ModelDownload(Gtk.Box):
+    """A button that fetches the local model, then a progress bar until it is there."""
+
+    def __init__(self, on_done=None):
+        super().__init__(spacing=12, valign=Gtk.Align.CENTER)
+        self.on_done = on_done
+        self.button = Gtk.Button(label="Download (2.4 GB)", valign=Gtk.Align.CENTER)
+        self.button.connect("clicked", lambda *_: self.start())
+        self.bar = Gtk.ProgressBar(show_text=True, valign=Gtk.Align.CENTER, width_request=160, visible=False)
+        self.append(self.button)
+        self.append(self.bar)
+        self.process = None
+        if self.running():
+            self.follow()
+
+    @staticmethod
+    def part():
+        return core.local_model_path().with_suffix(".part")
+
+    @staticmethod
+    def running():
+        part = ModelDownload.part()
+        return part.exists() and time.time() - part.stat().st_mtime < 10
+
+    def start(self):
+        self.process = subprocess.Popen([PYTHON, str(DATA / "transcribe.py"), "--download-model"],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, start_new_session=True)
+        self.follow()
+
+    def follow(self):
+        self.button.set_visible(False)
+        self.bar.set_visible(True)
+        GLib.timeout_add(500, self.tick)
+
+    def tick(self):
+        if core.local_model_ready():
+            self.bar.set_fraction(1)
+            self.bar.set_text("Ready")
+            if self.on_done:
+                self.on_done()
+            return False
+        if self.process and self.process.poll() not in (None, 0):
+            self.bar.set_visible(False)
+            self.button.set_label("Retry download")
+            self.button.set_visible(True)
+            return False
+        try:
+            done = self.part().stat().st_size
+        except OSError:
+            done = 0
+        self.bar.set_fraction(min(1.0, done / core.LOCAL_MODEL_BYTES))
+        self.bar.set_text(f"{done / 1e9:.1f} of {core.LOCAL_MODEL_BYTES / 1e9:.1f} GB")
+        return True
+
+
+class Welcome(Adw.Dialog):
+    """First start: what speak does, an engine with a working key (or the local model), the microphone."""
+
+    def __init__(self, window):
+        super().__init__(title="Welcome to Speak", content_width=560, content_height=640)
+        self.window = window
+        self.keys = core.shortcuts()
+        self.nav = Adw.NavigationView()
+        self.set_child(self.nav)
+        self.nav.add(self.intro())
+        self.connect("closed", lambda *_: self.window.build_settings())
+
+    def page(self, title, tag, content, button, action):
+        go = Gtk.Button(label=button, halign=Gtk.Align.CENTER)
+        go.add_css_class("pill")
+        go.add_css_class("suggested-action")
+        go.connect("clicked", lambda *_: action())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=18, margin_bottom=24,
+                      margin_start=18, margin_end=18)
+        box.append(content)
+        box.append(go)
+        scroller = Gtk.ScrolledWindow(child=Adw.Clamp(child=box, maximum_size=480), vexpand=True,
+                                      hscrollbar_policy=Gtk.PolicyType.NEVER)
+        view = Adw.ToolbarView(content=scroller)
+        view.add_top_bar(Adw.HeaderBar())
+        return Adw.NavigationPage(title=title, tag=tag, child=view), go
+
+    def intro(self):
+        dictate = self.keys.get("dictate") or "your shortcut"
+        cancel = self.keys.get("cancel")
+        status = Adw.StatusPage(icon_name="at.jonastuechler.Speak", title="Welcome to Speak",
+                                description=f"Press <b>{GLib.markup_escape_text(dictate)}</b> in any app, speak, "
+                                            "and press it again: the text lands at your cursor." +
+                                            (f" <b>{GLib.markup_escape_text(cancel)}</b> throws a recording away."
+                                             if cancel else ""))
+        status.add_css_class("compact")
+        page, _ = self.page("Welcome", "intro", status, "Set up", lambda: self.nav.push(self.engine()))
+        return page
+
+    def engine(self):
+        config = core.read_config()
+        self.choice = config.get("backend") or "openai"
+        group = Adw.PreferencesGroup(title="Who transcribes?", description=(
+            "Cloud engines are the most accurate and cost about a cent per minute; the clip goes to that provider. "
+            "On this PC, nothing leaves your computer."))
+        first = None
+        options = [("openai", "OpenAI", "Recommended. Best with mixed languages and technical terms. $0.27 per hour."),
+                   ("soniox", "Soniox", "$0.10 per hour. Also powers live transcription."),
+                   ("gemini", "Google Gemini", "About $0.19 per hour."),
+                   ("elevenlabs", "ElevenLabs", "$0.20 per hour."),
+                   ("deepgram", "Deepgram", "About $0.31 per hour."),
+                   ("local", "On this PC", "Private and offline. Downloads a 2.4 GB model; a graphics card helps.")]
+        for provider, title, subtitle in options:
+            check = Gtk.CheckButton(active=provider == self.choice, group=first, valign=Gtk.Align.CENTER)
+            first = first or check
+            check.connect("toggled", lambda c, p: c.get_active() and self.choose(p), provider)
+            row = Adw.ActionRow(title=title, subtitle=subtitle, activatable_widget=check)
+            row.add_prefix(check)
+            group.add(row)
+        self.key_group = Adw.PreferencesGroup()
+        self.key_entry = Adw.PasswordEntryRow(title="API key")
+        self.key_entry.connect("changed", lambda *_: self.update_next())
+        self.key_status = Adw.ActionRow(title="", subtitle="")
+        self.key_link = Gtk.LinkButton(label="Get a key", valign=Gtk.Align.CENTER)
+        self.key_status.add_suffix(self.key_link)
+        self.key_group.add(self.key_entry)
+        self.key_group.add(self.key_status)
+        self.local_group = Adw.PreferencesGroup()
+        self.local_row = Adw.ActionRow(title="Local model")
+        self.local_row.add_suffix(ModelDownload(on_done=self.update_next))
+        self.local_group.add(self.local_row)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        for child in (group, self.key_group, self.local_group):
+            box.append(child)
+        page, self.next_button = self.page("Engine", "engine", box, "Next", self.save_engine)
+        self.choose(self.choice)
+        return page
+
+    def choose(self, provider):
+        self.choice = provider
+        local = provider == "local"
+        self.key_group.set_visible(not local)
+        self.local_group.set_visible(local)
+        if local:
+            self.local_row.set_subtitle("Ready" if core.local_model_ready() else
+                                        "You can continue while it downloads; until then the clip waits for it.")
+        else:
+            config = core.read_config()
+            source = core.key_source(config, provider)
+            self.key_entry.set_title(f"{core.KEY_NAMES[provider]}" + (" (leave empty to keep the current one)"
+                                                                       if source else ""))
+            self.key_entry.set_text("")
+            self.key_status.set_title("A key is set" if source else "No key yet")
+            self.key_status.set_subtitle(source.replace("file ", "From ") if source and source != "settings"
+                                         else "Stored only on this PC, readable only by you.")
+            self.key_link.set_uri(core.KEY_PAGES[provider])
+        self.update_next()
+
+    def update_next(self):
+        if not hasattr(self, "next_button"):
+            return
+        if self.choice == "local":
+            self.next_button.set_sensitive(True)
+        else:
+            has = bool(self.key_entry.get_text().strip()) or bool(core.api_key(core.read_config(), self.choice))
+            self.next_button.set_sensitive(has)
+
+    def save_engine(self):
+        provider = self.choice
+        typed = self.key_entry.get_text().strip() if provider != "local" else ""
+        try:
+            if typed:
+                core.set_key(provider, typed)
+        except ValueError as exc:
+            self.key_status.set_title(str(exc))
+            return
+        core.save_config({**core.read_config(), "backend": provider})
+        if provider == "local":
+            self.nav.push(self.microphone())
+            return
+        self.next_button.set_sensitive(False)
+        self.next_button.set_label("Checking the key…")
+
+        def work():
+            problem = core.check_key(provider)
+            GLib.idle_add(self.checked, problem)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def checked(self, problem):
+        self.next_button.set_label("Next")
+        self.next_button.set_sensitive(True)
+        if problem:
+            self.key_status.set_title(f"The key does not work ({problem})")
+            return
+        self.nav.push(self.microphone())
+
+    def microphone(self):
+        group = Adw.PreferencesGroup(title="Microphone", description="Say something: the bar should move.")
+        sources = [("", "System default")] + core.microphones()
+        combo = Adw.ComboRow(title="Record from", model=Gtk.StringList.new([d for _, d in sources]))
+        current = core.microphone()
+        combo.set_selected(next((i for i, (n, _) in enumerate(sources) if n == current), 0))
+        meter = LevelMeter()
+        meter.use(current)
+
+        def changed(*_):
+            name = sources[combo.get_selected()][0]
+            config = core.read_config()
+            if name:
+                config["microphone"] = name
+            else:
+                config.pop("microphone", None)
+            core.save_config(config)
+            meter.use(name)
+
+        combo.connect("notify::selected", changed)
+        level = Adw.ActionRow(title="Level")
+        level.add_suffix(meter)
+        group.add(combo)
+        group.add(level)
+        page, _ = self.page("Microphone", "microphone", group, "Next", lambda: self.nav.push(self.done()))
+        return page
+
+    def done(self):
+        dictate = self.keys.get("dictate") or "the shortcut you set in your desktop's keyboard settings"
+        status = Adw.StatusPage(icon_name="object-select-symbolic", title="Ready",
+                                description=f"Click into any text field and press <b>{GLib.markup_escape_text(dictate)}"
+                                            "</b>. The top bar shows when Speak listens. Live transcription, "
+                                            "your vocabulary and more are in Settings.")
+        status.add_css_class("compact")
+
+        def finish():
+            core.save_config({**core.read_config(), "onboarded": "yes"})
+            self.close()
+
+        page, _ = self.page("Ready", "done", status, "Start dictating", finish)
+        return page
 
 
 class Chart(Gtk.DrawingArea):
@@ -135,11 +422,15 @@ class Window(Adw.ApplicationWindow):
         self.stack = Adw.ViewStack()
         header = Adw.HeaderBar(title_widget=Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE))
         menu = Gio.Menu()
+        menu.append("Setup assistant", "win.welcome")
         menu.append("About Speak", "win.about")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu"))
         about = Gio.SimpleAction.new("about", None)
         about.connect("activate", self.show_about)
         self.add_action(about)
+        welcome = Gio.SimpleAction.new("welcome", None)
+        welcome.connect("activate", lambda *_: Welcome(self).present(self))
+        self.add_action(welcome)
         view = Adw.ToolbarView(content=self.toasts)
         view.add_top_bar(header)
         self.toasts.set_child(self.stack)
@@ -149,7 +440,7 @@ class Window(Adw.ApplicationWindow):
         self.keys = core.shortcuts()
         pages = [("dictate", "Dictate", "audio-input-microphone-symbolic", self.dictate_page()),
                  ("compare", "Compare", "view-list-symbolic", self.compare_page()),
-                 ("usage", "Statistics", "utilities-system-monitor-symbolic", self.usage_page()),
+                 ("usage", "Statistics", "at.jonastuechler.Speak.statistics-symbolic", self.usage_page()),
                  ("settings", "Settings", "emblem-system-symbolic", self.settings_page())]
         for name, title, icon, page in pages:
             self.stack.add_titled_with_icon(page, name, title, icon)
@@ -157,6 +448,9 @@ class Window(Adw.ApplicationWindow):
                            lambda stack, _: stack.get_visible_child_name() == "usage" and self.show_usage())
         self.refresh()
         GLib.timeout_add(250, self.refresh)
+        config = core.read_config()
+        if not config.get("onboarded") and not config.get("backend"):
+            GLib.idle_add(lambda: Welcome(self).present(self) and False)
         self.connect("close-request", self.on_close)
 
     @staticmethod
@@ -287,7 +581,7 @@ class Window(Adw.ApplicationWindow):
         top.append(heading)
         top.append(self.period)
         self.tiles = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=12,
-                                 row_spacing=12, min_children_per_line=2, max_children_per_line=4)
+                                 row_spacing=12, min_children_per_line=4, max_children_per_line=4)
         self.chart = Chart()
         self.chart_group = Adw.PreferencesGroup(title="Minutes spoken")
         frame = Gtk.Frame(child=self.chart)
@@ -475,6 +769,9 @@ class Window(Adw.ApplicationWindow):
             row = Adw.ActionRow(title=title, subtitle=subtitle if usable else "Needs an API key, see below",
                                 activatable_widget=check, sensitive=usable)
             row.add_prefix(check)
+            if backend == "local" and not core.local_model_ready():
+                row.set_subtitle("Private, works offline. The 2.4 GB model is not downloaded yet.")
+                row.add_suffix(ModelDownload(on_done=lambda: GLib.idle_add(self.build_settings)))
             engines.add(row)
         groups.append(engines)
 
@@ -494,6 +791,35 @@ class Window(Adw.ApplicationWindow):
             row.add_prefix(check)
             live.add(row)
         groups.append(live)
+
+        mic = Adw.PreferencesGroup(title="Microphone")
+        sources = [("", "System default")] + core.microphones()
+        current = core.microphone(config)
+        combo = Adw.ComboRow(title="Record from", model=Gtk.StringList.new([d for _, d in sources]))
+        combo.set_selected(next((i for i, (n, _) in enumerate(sources) if n == current), 0))
+        self.meter = LevelMeter(auto=False)
+        self.meter.use(current)
+        test = Gtk.ToggleButton(label="Test", valign=Gtk.Align.CENTER)
+        test.connect("toggled", lambda b: self.meter.start() if b.get_active() else self.meter.stop())
+        self.meter.connect("unmap", lambda *_: test.set_active(False))
+
+        def mic_changed(*_):
+            name = sources[combo.get_selected()][0]
+            config = core.read_config()
+            if name:
+                config["microphone"] = name
+            else:
+                config.pop("microphone", None)
+            core.save_config(config)
+            self.meter.use(name)
+
+        combo.connect("notify::selected", mic_changed)
+        level = Adw.ActionRow(title="Level", subtitle="Press Test and speak: the bar should move")
+        level.add_suffix(self.meter)
+        level.add_suffix(test)
+        mic.add(combo)
+        mic.add(level)
+        groups.append(mic)
 
         keys = Adw.PreferencesGroup(
             title="API keys", description="Stored in ~/.config/speak/config.json, readable only by you. "
@@ -643,11 +969,17 @@ class Window(Adw.ApplicationWindow):
         self.toast("Vocabulary saved", 2)
 
     def show_about(self, *_):
-        Adw.AboutDialog(application_name="Speak", application_icon="at.jonastuechler.Speak", version=VERSION,
-                        developer_name="Jonas Tüchler", license_type=Gtk.License.MIT_X11,
-                        website="https://github.com/TueJon/speak",
-                        issue_url="https://github.com/TueJon/speak/issues",
-                        comments="Dictate into any app on GNOME: press a shortcut, speak, press it again.").present(self)
+        about = Adw.AboutDialog(application_name="Speak", application_icon="at.jonastuechler.Speak", version=VERSION,
+                                developer_name="Jonas Tüchler", license_type=Gtk.License.MIT_X11,
+                                copyright="© 2026 Jonas Tüchler",
+                                developers=["Jonas Tüchler https://jonastuechler.at"],
+                                website="https://github.com/TueJon/speak",
+                                issue_url="https://github.com/TueJon/speak/issues",
+                                support_url="mailto:mail@jonastuechler.at",
+                                comments="Dictate into any app: press a shortcut, speak, press it again.")
+        about.add_link("Jonas Tüchler", "https://jonastuechler.at")
+        about.add_link("mail@jonastuechler.at", "mailto:mail@jonastuechler.at")
+        about.present(self)
 
     # ---- Live state ----------------------------------------------------------------------
     def refresh(self):
@@ -659,8 +991,8 @@ class Window(Adw.ApplicationWindow):
         if (state, paste) != self.state:
             self.state = (state, paste)
             recording = state == "recording"
-            self.record.set_label({"recording": "Stop and copy", "transcribing": "Transcribing…"}.get(
-                state, "Start dictation"))
+            self.record.set_label({"recording": "Stop and paste" if paste else "Stop and copy",
+                                   "transcribing": "Transcribing…"}.get(state, "Start dictation"))
             self.record.set_sensitive(state != "transcribing")
             self.discard.set_visible(state in ("recording", "transcribing"))
             cancel = self.keys.get("cancel")
