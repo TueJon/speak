@@ -26,7 +26,7 @@ class InstallTests(unittest.TestCase):
                          f'AUTO="{root}/autostart/speak-indicator.desktop"')
             )
             for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "requirements.txt",
-                         "vocabulary.example.txt"):
+                         "vocabulary.example.txt", "sounds"):
                 (root / name).symlink_to(REPO / name)
             for program in ("speak", "speak-indicator", "speak-app"):
                 (bin_dir / program).symlink_to(REPO / "bin" / program)
@@ -64,6 +64,7 @@ class InstallTests(unittest.TestCase):
             self.assertFalse((app / "local-cpu").exists())
             self.assertEqual(vocabulary.read_text(), "Mein Begriff\n")
             self.assertTrue((root / "data/applications/at.jonastuechler.Speak.desktop").exists())
+            self.assertTrue((app / "sounds/cancel.oga").is_file())
 
     def test_update_moves_an_install_under_the_old_name(self):
         with TemporaryDirectory() as directory:
@@ -78,7 +79,7 @@ class InstallTests(unittest.TestCase):
                 (REPO / "install.sh").read_text()
                 .replace('BIN_DIR="$HOME/.local/bin"', f'BIN_DIR="{bin_dir}"'))
             for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "requirements.txt",
-                         "vocabulary.example.txt", "bin"):
+                         "vocabulary.example.txt", "bin", "sounds"):
                 (checkout / name).symlink_to(REPO / name)
             old = home / ".local/share/whisper-dictate"
             (old / "venv/bin").mkdir(parents=True)

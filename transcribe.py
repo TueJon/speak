@@ -73,7 +73,7 @@ def shortcut_label(accelerator):
 
 
 def shortcuts():
-    """The GNOME shortcuts that start dictation and Workbench talk, as {"dictate": ..., "talk": ...}."""
+    """The GNOME shortcuts of speak, as {"dictate": ..., "cancel": ..., "talk": ...}."""
     from gi.repository import Gio  # system Python only
 
     base = "org.gnome.settings-daemon.plugins.media-keys"
@@ -84,7 +84,7 @@ def shortcuts():
     for path in Gio.Settings.new(base).get_strv("custom-keybindings"):
         entry = Gio.Settings.new_with_path(f"{base}.custom-keybinding", path)
         program, _, action = entry.get_string("command").strip().partition(" ")
-        if program.endswith("/speak") and action in ("", "talk"):
+        if program.endswith("/speak") and action in ("", "cancel", "talk"):
             found[action or "dictate"] = shortcut_label(entry.get_string("binding"))
     return found
 

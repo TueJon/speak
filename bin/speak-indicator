@@ -64,7 +64,7 @@ def add(label, *args):
 
 
 dictate = add("Start dictation", [])
-cancel = add("Discard recording", ["cancel"])
+cancel = add("Discard", ["cancel"])
 talk = add("Talk to the Workbench", ["talk"])
 menu.append(Gtk.SeparatorMenuItem())
 paste = Gtk.CheckMenuItem(label="Paste automatically", active=core.auto_paste())
@@ -133,7 +133,8 @@ def poll():
         stop = "Stop and paste" if paste.get_active() else "Stop and copy"
         dictate.set_label(label(stop if state == "recording" else "Start dictation", "dictate"))
         dictate.set_sensitive(state not in ("transcribing", "talk"))
-        cancel.set_visible(state == "recording")
+        cancel.set_label(label("Discard recording" if state == "recording" else "Cancel transcription", "cancel"))
+        cancel.set_visible(state in ("recording", "transcribing"))
         talk.set_label(label("End Workbench talk" if state == "talk" else "Talk to the Workbench", "talk"))
     return True  # keep the GLib timeout alive
 

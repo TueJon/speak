@@ -1,0 +1,125 @@
+from pathlib import Path
+import os
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+import unittest
+
+
+REPO = Path(__file__).resolve().parents[1]
+
+# Stand-ins for the programs the wrapper starts; each logs its call.
+HOOKS = r"""
+log() { printf '%s\n' "$*" >> "$SPEAK_TEST_ROOT/calls"; }
+ffmpeg() {
+    exec -a ffmpeg python3 -c '
+import signal, sys, time
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+open(sys.argv[-1], "wb").write(b"audio")
+while True: time.sleep(0.05)
+' "$@"
+}
+notify-send() { log "notify $*"; }
+paplay() { log "sound $*"; }
+xclip() { cat >/dev/null; log "clipboard"; }
+xdotool() { log "paste"; }
+"""
+
+# The venv python: --preload returns, a clip "transcribes" until released or killed.
+FAKE_PYTHON = """#!/bin/sh
+[ "$2" = --preload ] && exit 0
+echo "transcribe $2" >> "$SPEAK_TEST_ROOT/calls"
+while [ ! -f "$SPEAK_TEST_ROOT/release" ]; do sleep 0.02; done
+echo "Hallo Welt"
+"""
+
+
+class CancelTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.root = root = Path(self.tmp.name)
+        app = root / "app"
+        (app / "venv/bin").mkdir(parents=True)
+        python = app / "venv/bin/python"
+        python.write_text(FAKE_PYTHON)
+        python.chmod(0o755)
+        (app / "sounds").symlink_to(REPO / "sounds")
+        self.wrapper = root / "speak"
+        self.wrapper.write_text((REPO / "bin/speak").read_text().replace("$HOME/.local/share/speak", str(app)))
+        (root / "hooks.bash").write_text(HOOKS)
+        self.state = root / "runtime/speak"
+        self.env = os.environ | {
+            "BASH_ENV": str(root / "hooks.bash"), "SPEAK_TEST_ROOT": str(root),
+            "XDG_RUNTIME_DIR": str(root / "runtime"), "XDG_CONFIG_HOME": str(root / "config"),
+            "XDG_SESSION_TYPE": "x11",
+        }
+
+    def tearDown(self):
+        (self.root / "release").touch()
+        self.tmp.cleanup()
+
+    def speak(self, *args):
+        return subprocess.run(["bash", str(self.wrapper), *args], env=self.env, timeout=10).returncode
+
+    def calls(self):
+        try:
+            return (self.root / "calls").read_text()
+        except FileNotFoundError:
+            return ""
+
+    def wait_for(self, text):
+        deadline = time.monotonic() + 5
+        while text not in self.calls() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertIn(text, self.calls())
+
+    def test_cancel_while_recording_discards_the_clip_without_transcribing(self):
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual((self.state / "state").read_text(), "recording")
+        self.assertEqual(self.speak("cancel"), 0)
+        calls = self.calls()
+        self.assertIn("sounds/cancel.oga", calls)
+        self.assertNotIn("window-attention", calls)
+        self.assertNotIn("transcribe", calls)
+        self.assertFalse((self.state / "rec.wav").exists())
+        self.assertFalse((self.state / "rec.pid").exists())
+        self.assertEqual((self.state / "state").read_text(), "idle")
+
+    def test_cancel_while_transcribing_stops_it_and_pastes_nothing(self):
+        self.assertEqual(self.speak(), 0)
+        stop = subprocess.Popen(["bash", str(self.wrapper)], env=self.env)
+        try:
+            self.wait_for("transcribe ")
+            self.assertEqual((self.state / "state").read_text(), "transcribing")
+            self.assertEqual(self.speak("cancel"), 0)
+            self.assertEqual(stop.wait(timeout=5), 0)
+        finally:
+            if stop.poll() is None:
+                stop.kill()
+        calls = self.calls()
+        self.assertIn("sounds/cancel.oga", calls)
+        self.assertNotIn("clipboard", calls)
+        self.assertNotIn("paste", calls)
+        self.assertEqual((self.state / "state").read_text(), "idle")
+        for leftover in ("cancelled", "transcribe.pid", "text", "rec.wav", "rec.pid"):
+            self.assertFalse((self.state / leftover).exists(), leftover)
+        # The transcription was stopped, not left to finish.
+        self.assertNotIn(b"transcribe.py", subprocess.run(["pgrep", "-af", str(self.root)],
+                                                          capture_output=True).stdout)
+
+    def test_cancel_when_idle_does_nothing(self):
+        self.assertEqual(self.speak("cancel"), 0)
+        self.assertEqual(self.calls(), "")
+
+    def test_dictation_still_pastes(self):
+        self.assertEqual(self.speak(), 0)
+        (self.root / "release").touch()
+        self.assertEqual(self.speak(), 0)
+        calls = self.calls()
+        self.assertIn("clipboard", calls)
+        self.assertIn("paste", calls)
+        self.assertNotIn("cancel.oga", calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,12 +33,21 @@ only. `--cpu` keeps the local model off the GPU, `--gpu` undoes that. Needs Pyth
 | Shortcut | Command | |
 |---|---|---|
 | **Ctrl+Alt+Space** | `speak` | Start; press again to stop and paste |
+| **Ctrl+Shift+Alt+Space** | `speak cancel` | Throw the recording away, or stop a running transcription |
 | **Ctrl+Alt+W** | `speak talk` | Start or end Workbench talk |
-| | `speak cancel` | Throw the recording away |
 | | `speak app` | Open the window |
 
-Change the shortcuts with `SHORTCUT='<Super>r' TALK_SHORTCUT='<Super>t' ./install.sh`
+Change the shortcuts with `SHORTCUT='<Super>r' CANCEL_SHORTCUT='<Shift><Super>r' TALK_SHORTCUT='<Super>t' ./install.sh`
 or in Settings → Keyboard; the top-bar menu and the window show the current ones. Ctrl+Alt+D is taken by GNOME's "show desktop".
+
+**Discard** plays two falling notes and leaves nothing behind. While recording, nothing
+is sent anywhere. During the transcription it stops the request and pastes nothing; a
+cloud engine that already got the clip may still bill it. The top-bar menu and the window
+show Discard while either is running.
+
+A keyboard's own dictation key can follow both shortcuts: let it send Ctrl+Alt+Space
+(Solaar on a Logitech keyboard: `KeyPress` action); with Shift held, GNOME then sees
+Ctrl+Shift+Alt+Space and discards. Solaar cannot read Shift itself on Wayland.
 
 "Paste automatically" in the top-bar menu or in Settings turns the paste off; the
 text then only goes to the clipboard.
@@ -155,6 +164,10 @@ State and the recording live in `$XDG_RUNTIME_DIR/speak/` (tmpfs).
 - **The local model runs in its own server process.** Loading takes 5–12 s, so
   `transcribe.py --serve` keeps it warm and exits after 10 idle minutes to free
   the GPU memory. It starts with the recording when the clip will need it.
+- **A discard press during the transcription does not wait for the lock.** The stop
+  press holds it until the paste, so the discard press marks the run as cancelled and
+  sends SIGTERM to `transcribe.py`; the stop press checks that mark before the upload and
+  before the paste.
 - **Indicator is a separate polling daemon, not driven by the wrapper.**
   A persistent panel item needs a long-lived process with a GLib loop;
   the short-lived toggle script can't host one. Coupling them (signals/
@@ -184,5 +197,5 @@ rm -f ~/.local/bin/speak{,-indicator,-app}
 rm -f ~/.config/autostart/speak-indicator.desktop
 rm -f ~/.local/share/applications/at.jonastuechler.Speak.desktop
 rm -rf ~/.local/share/speak ~/.config/speak ~/.local/state/speak
-# then remove both entries in Settings → Keyboard → Keyboard Shortcuts
+# then remove the Speak entries in Settings → Keyboard → Keyboard Shortcuts
 ```

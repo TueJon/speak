@@ -8,6 +8,7 @@ SPEAK_HOME="$HOME/.local/share/speak"
 BIN_DIR="$HOME/.local/bin"
 SHORTCUT="${SHORTCUT:-}"            # Optional override of the dictation shortcut
 TALK_SHORTCUT="${TALK_SHORTCUT:-}"  # Optional override of the Workbench talk shortcut
+CANCEL_SHORTCUT="${CANCEL_SHORTCUT:-}"  # Optional override of the discard shortcut
 APT_PKGS=(curl ffmpeg libnotify-bin pulseaudio-utils python3-venv python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
     gir1.2-ayatanaappindicator3-0.1 libvulkan1)
 case "${XDG_SESSION_TYPE:-}" in
@@ -50,6 +51,8 @@ install_scripts() {
     install_script "$REPO_DIR/bin/speak" "$BIN_DIR/speak"
     install_script "$REPO_DIR/bin/speak-indicator" "$BIN_DIR/speak-indicator"
     install_script "$REPO_DIR/bin/speak-app" "$BIN_DIR/speak-app"
+    mkdir -p "$SPEAK_HOME/sounds"
+    install -m 0644 "$REPO_DIR"/sounds/*.oga "$SPEAK_HOME/sounds/"
     local apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     mkdir -p "$apps"
     cat > "$apps/at.jonastuechler.Speak.desktop" <<EOF
@@ -172,6 +175,8 @@ PY
         }
         # Not Ctrl+Alt+D: GNOME already uses that for "show desktop".
         register_shortcut "Speak" "$BIN_DIR/speak" "$SHORTCUT" "<Control><Alt>space" "$BIN_DIR/$OLD"
+        register_shortcut "Speak: discard" "$BIN_DIR/speak cancel" "$CANCEL_SHORTCUT" "<Control><Shift><Alt>space" \
+            "$BIN_DIR/$OLD cancel"
         if [[ -x "${SPEAK_WB_VOICE:-$HOME/workbench/bin/wb-voice}" ]]; then
             register_shortcut "Talk to the Workbench" "$BIN_DIR/speak talk" "$TALK_SHORTCUT" "<Control><Alt>w" \
                 "$BIN_DIR/$OLD talk"
