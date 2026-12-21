@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Top-bar icon for whisper-dictate.
+"""Top-bar icon for speak.
 
 Shows recording / transcribing / Workbench talk and offers the actions as a
 menu. It just polls the one-word state file that
-the `whisper-dictate` wrapper writes — no IPC, no dependency on it.
+the `speak` wrapper writes — no IPC, no dependency on it.
 
 Requires the AppIndicator/KStatusNotifier GNOME extension to be enabled
 (on Ubuntu: `ubuntu-appindicators@ubuntu.com`).
@@ -25,11 +25,11 @@ except (ValueError, ImportError):
 from gi.repository import GLib, Gtk
 
 runtime = os.environ.get("XDG_RUNTIME_DIR")
-RUNDIR = os.path.join(runtime, "whisper-dictate") if runtime else f"/tmp/whisper-dictate-{os.getuid()}"
+RUNDIR = os.path.join(runtime, "speak") if runtime else f"/tmp/speak-{os.getuid()}"
 STATE = os.path.join(RUNDIR, "state")
 os.makedirs(RUNDIR, mode=0o700, exist_ok=True)
 if os.path.islink(RUNDIR) or os.stat(RUNDIR).st_uid != os.getuid():
-    sys.exit("Whisper Dictate runtime directory is unsafe.")
+    sys.exit("Speak runtime directory is unsafe.")
 
 # Single instance — a second copy (e.g. autostart + manual) just exits.
 _lock = open(os.path.join(RUNDIR, "indicator.lock"), "w")
@@ -39,7 +39,7 @@ except OSError:
     sys.exit(0)
 
 TALK_PID = os.path.join(RUNDIR, "talk.pid")
-BIN = os.path.expanduser("~/.local/bin/whisper-dictate")
+BIN = os.path.expanduser("~/.local/bin/speak")
 IDLE_ICON = "audio-input-microphone-symbolic"
 
 # state -> (themed icon name, panel label)
@@ -49,9 +49,9 @@ VIEW = {
     "talk":         ("call-start-symbolic",      " Workbench"),
 }
 
-ind = AppInd.Indicator.new("whisper-dictate", IDLE_ICON, AppInd.IndicatorCategory.APPLICATION_STATUS)
+ind = AppInd.Indicator.new("speak", IDLE_ICON, AppInd.IndicatorCategory.APPLICATION_STATUS)
 menu = Gtk.Menu()
-sys.path.insert(0, os.path.expanduser("~/.local/share/whisper-dictate"))
+sys.path.insert(0, os.path.expanduser("~/.local/share/speak"))
 import transcribe as core  # noqa: E402  (installed by install.sh)
 
 
@@ -70,11 +70,11 @@ menu.append(Gtk.SeparatorMenuItem())
 paste = Gtk.CheckMenuItem(label="Paste automatically", active=core.auto_paste())
 paste.connect("toggled", lambda item: item.get_active() != core.auto_paste() and core.set_auto_paste(item.get_active()))
 menu.append(paste)
-add("Open Whisper Dictate", ["app"])
+add("Open Speak", ["app"])
 add("Hide this icon").connect("activate", lambda *_: Gtk.main_quit())
 menu.show_all()
 cancel.hide()
-talk.set_visible(os.access(os.environ.get("WD_WB_VOICE", os.path.expanduser("~/workbench/bin/wb-voice")), os.X_OK))
+talk.set_visible(os.access(os.environ.get("SPEAK_WB_VOICE", os.path.expanduser("~/workbench/bin/wb-voice")), os.X_OK))
 ind.set_menu(menu)
 ind.set_status(AppInd.IndicatorStatus.ACTIVE)
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The Whisper Dictate window: dictate, history, settings, compare engines, Workbench talk.
+"""The Speak window: dictate, history, settings, compare engines, Workbench talk.
 
-It starts the same `whisper-dictate` commands as the shortcuts and reads the files
+It starts the same `speak` commands as the shortcuts and reads the files
 they write, so everything keeps working when the window is closed.
 """
 import json
@@ -18,14 +18,14 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk
 
-DATA = Path.home() / ".local/share/whisper-dictate"
+DATA = Path.home() / ".local/share/speak"
 sys.path.insert(0, str(DATA))
 import transcribe as core  # noqa: E402  (installed next to the model)
 
-BIN = str(Path.home() / ".local/bin/whisper-dictate")
+BIN = str(Path.home() / ".local/bin/speak")
 PYTHON = str(DATA / "venv/bin/python")
 RUN = core.runtime_dir()
-WB_VOICE = Path(os.environ.get("WD_WB_VOICE", Path.home() / "workbench/bin/wb-voice"))
+WB_VOICE = Path(os.environ.get("SPEAK_WB_VOICE", Path.home() / "workbench/bin/wb-voice"))
 BACKENDS = [
     ("openai", "OpenAI GPT-Transcribe", "Cloud. Best with mixed German and tech terms."),
     ("gemini", "Google Gemini Transcribe", "Cloud."),
@@ -51,7 +51,7 @@ def launch(*args):
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Whisper Dictate", default_width=620, default_height=720)
+        super().__init__(application=app, title="Speak", default_width=620, default_height=720)
         self.toasts = Adw.ToastOverlay()
         self.stack = Adw.ViewStack()
         header = Adw.HeaderBar(title_widget=Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE))
@@ -209,7 +209,7 @@ class Window(Adw.ApplicationWindow):
             first = first or check
             check.connect("toggled", self.set_backend, backend)
             row = Adw.ActionRow(title=title, subtitle=subtitle if usable else
-                                f"Needs a key: whisper-dictate --configure {backend}",
+                                f"Needs a key: speak --configure {backend}",
                                 activatable_widget=check, sensitive=usable)
             row.add_prefix(check)
             engines.add(row)
@@ -282,7 +282,7 @@ class Window(Adw.ApplicationWindow):
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(application_id="at.jonastuechler.WhisperDictate")
+        super().__init__(application_id="at.jonastuechler.Speak")
 
     def do_activate(self):
         (self.get_active_window() or Window(self)).present()

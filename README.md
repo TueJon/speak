@@ -1,4 +1,4 @@
-# whisper-dictate
+# speak
 
 Press a shortcut, speak, press it again: the text lands at your cursor, in any
 app, terminals included. For **GNOME on Wayland or X11**.
@@ -16,10 +16,13 @@ app, terminals included. For **GNOME on Wayland or X11**.
 ## Install
 
 ```bash
-git clone <this-repo> ~/dev/whisper-dictate
-cd ~/dev/whisper-dictate
+git clone <this-repo> ~/dev/speak
+cd ~/dev/speak
 ./install.sh                 # --no-model: fetch the 2.4 GB local model on first use
 ```
+
+Until December 2026 this app was called whisper-dictate; `install.sh` moves such an
+install over and keeps its config, history, model, plugins and shortcuts.
 
 Re-run it after `git pull`, or use `./install.sh --update` for scripts and engine
 only. `--cpu` keeps the local model off the GPU, `--gpu` undoes that. Needs Python
@@ -29,10 +32,10 @@ only. `--cpu` keeps the local model off the GPU, `--gpu` undoes that. Needs Pyth
 
 | Shortcut | Command | |
 |---|---|---|
-| **Ctrl+Alt+Space** | `whisper-dictate` | Start; press again to stop and paste |
-| **Ctrl+Alt+W** | `whisper-dictate talk` | Start or end Workbench talk |
-| | `whisper-dictate cancel` | Throw the recording away |
-| | `whisper-dictate app` | Open the window |
+| **Ctrl+Alt+Space** | `speak` | Start; press again to stop and paste |
+| **Ctrl+Alt+W** | `speak talk` | Start or end Workbench talk |
+| | `speak cancel` | Throw the recording away |
+| | `speak app` | Open the window |
 
 Change the shortcuts with `SHORTCUT='<Super>r' TALK_SHORTCUT='<Super>t' ./install.sh`
 or in Settings → Keyboard; the top-bar menu and the window show the current ones. Ctrl+Alt+D is taken by GNOME's "show desktop".
@@ -42,30 +45,30 @@ text then only goes to the clipboard.
 
 ## Plugins
 
-Every executable in `~/.config/whisper-dictate/hooks.d/` runs as `<plugin> start dictate` right
+Every executable in `~/.config/speak/hooks.d/` runs as `<plugin> start dictate` right
 before the microphone opens and `<plugin> stop dictate` right after it closes (`talk` for
 Workbench talk). Plugins run in name order, get 3 seconds each, and a failing one is only
-logged to `$XDG_RUNTIME_DIR/whisper-dictate/hooks.log`.
+logged to `$XDG_RUNTIME_DIR/speak/hooks.log`.
 
-Bundled plugins are installed to `~/.local/share/whisper-dictate/hooks/`:
+Bundled plugins are installed to `~/.local/share/speak/hooks/`:
 
 | Plugin | What it does |
 |---|---|
 | `mute-discord` | Mutes Discord's microphone while you dictate: the voice channel hears nothing, you still hear it. Only Discord's own audio stream is muted, so Discord's mute icon stays as it is, and a mute you set yourself is kept. Works for Discord, Vesktop, WebCord and Legcord, not for Discord in a browser. |
 
 ```bash
-mkdir -p ~/.config/whisper-dictate/hooks.d
-ln -s ~/.local/share/whisper-dictate/hooks/mute-discord ~/.config/whisper-dictate/hooks.d/   # on
-rm ~/.config/whisper-dictate/hooks.d/mute-discord                                            # off
+mkdir -p ~/.config/speak/hooks.d
+ln -s ~/.local/share/speak/hooks/mute-discord ~/.config/speak/hooks.d/   # on
+rm ~/.config/speak/hooks.d/mute-discord                                     # off
 ```
 
 ## Cloud engines
 
 ```bash
-whisper-dictate --configure openai   # or gemini, elevenlabs, soniox, deepgram, local
+speak --configure openai   # or gemini, elevenlabs, soniox, deepgram, local
 ```
 
-This asks for the API key and stores it in `~/.config/whisper-dictate/config.json`
+This asks for the API key and stores it in `~/.config/speak/config.json`
 (mode 0600). To keep a key in an existing env file, set `<NAME>_FILE` in that config
 instead, for `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ELEVEN_API_KEY`, `SONIOX_API_KEY` or
 `DEEPGRAM_API_KEY`. Without a choice everything stays local.
@@ -80,17 +83,17 @@ a failure. Clips over 10 minutes and silent clips are never sent. OpenAI costs $
 ([pricing](https://developers.openai.com/api/docs/pricing#transcription-models)),
 Gemini about $0.0032 ([pricing](https://aistudio.google.com/docs/pricing)).
 
-Dictated text is kept in `~/.local/state/whisper-dictate/history.jsonl` (last 200
+Dictated text is kept in `~/.local/state/speak/history.jsonl` (last 200
 entries, mode 0600; "Clear" in the window deletes it). Audio is deleted right
 after transcription.
 
 | Environment variable | Default | Meaning |
 |---|---|---|
-| `WD_BACKEND` | saved choice, else `local` | The first engine, or `local` for no cloud at all |
-| `WD_LANG` | German and English | Force one language, e.g. `de` |
-| `WD_CLOUD_TIMEOUT` | 12–120 s by clip size | Per engine; then the next one takes over |
-| `WD_PASTE_KEY` | `shift+insert` | Paste keystroke |
-| `WD_WB_VOICE` | `~/workbench/bin/wb-voice` | Workbench talk command |
+| `SPEAK_BACKEND` | saved choice, else `local` | The first engine, or `local` for no cloud at all |
+| `SPEAK_LANG` | German and English | Force one language, e.g. `de` |
+| `SPEAK_CLOUD_TIMEOUT` | 12–120 s by clip size | Per engine; then the next one takes over |
+| `SPEAK_PASTE_KEY` | `shift+insert` | Paste keystroke |
+| `SPEAK_WB_VOICE` | `~/workbench/bin/wb-voice` | Workbench talk command |
 
 ## Why these models
 
@@ -114,13 +117,13 @@ points are noise. Use the Compare page for your own voice.
 ## How it works
 
 ```
-whisper-dictate            toggle: ffmpeg records -> transcribe.py -> clipboard -> Shift+Insert
-whisper-dictate-indicator  top-bar icon, polls the state file
-whisper-dictate-app        window, runs the same commands and reads the same files
+speak            toggle: ffmpeg records -> transcribe.py -> clipboard -> Shift+Insert
+speak-indicator  top-bar icon, polls the state file
+speak-app        window, runs the same commands and reads the same files
 transcribe.py              cloud engines, local model server, history, comparison
 ```
 
-State and the recording live in `$XDG_RUNTIME_DIR/whisper-dictate/` (tmpfs).
+State and the recording live in `$XDG_RUNTIME_DIR/speak/` (tmpfs).
 
 ### Design notes (non-obvious decisions)
 
@@ -161,8 +164,8 @@ State and the recording live in `$XDG_RUNTIME_DIR/whisper-dictate/` (tmpfs).
 
 ## Troubleshooting
 
-- **Nothing pastes:** see `~/.local/share/whisper-dictate/last-run.log`. The text is on the clipboard either way.
-- **Local model fails:** see `~/.local/share/whisper-dictate/local.log`;
+- **Nothing pastes:** see `~/.local/share/speak/last-run.log`. The text is on the clipboard either way.
+- **Local model fails:** see `~/.local/share/speak/local.log`;
   `./install.sh --cpu` avoids the GPU.
 - **"Nothing heard":** the default microphone delivered silence.
 - **No top-bar icon:** enable the AppIndicator extension:
@@ -173,10 +176,10 @@ Tests: `python3 -m unittest discover -s tests`
 ## Uninstall
 
 ```bash
-pkill -f whisper-dictate-indicator
-rm -f ~/.local/bin/whisper-dictate{,-indicator,-app}
-rm -f ~/.config/autostart/whisper-dictate-indicator.desktop
-rm -f ~/.local/share/applications/at.jonastuechler.WhisperDictate.desktop
-rm -rf ~/.local/share/whisper-dictate ~/.config/whisper-dictate ~/.local/state/whisper-dictate
+pkill -f speak-indicator
+rm -f ~/.local/bin/speak{,-indicator,-app}
+rm -f ~/.config/autostart/speak-indicator.desktop
+rm -f ~/.local/share/applications/at.jonastuechler.Speak.desktop
+rm -rf ~/.local/share/speak ~/.config/speak ~/.local/state/speak
 # then remove both entries in Settings → Keyboard → Keyboard Shortcuts
 ```
