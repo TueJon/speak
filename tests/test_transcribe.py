@@ -231,3 +231,26 @@ class CloudTranscriptionTests(unittest.TestCase):
         self.assertEqual(transcribe.shortcut_label("<Control><Alt>space"), "Ctrl+Alt+Space")
         self.assertEqual(transcribe.shortcut_label("<Primary><Shift>F5"), "Ctrl+Shift+F5")
         self.assertEqual(transcribe.shortcut_label(""), "")
+
+
+class UsageLogTests(unittest.TestCase):
+    def test_usage_keeps_counts_and_provider_figures_but_no_text(self):
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {"XDG_STATE_HOME": directory}):
+            transcribe.add_usage("gpt-transcribe", 60.0, text="Hallo Welt, wie geht's", wait=1.234,
+                                 fallback=True, reported={"billed_seconds": 60})
+            transcribe.add_usage("gemini-transcribe-1", 30.0, mode="live", text="",
+                                 reported={"input_tokens": 750, "output_tokens": 90})
+            first, second = transcribe.read_usage()
+            raw = (Path(directory) / "speak" / "usage.jsonl").read_text()
+        self.assertNotIn("Hallo", raw)
+        self.assertEqual((first["words"], first["chars"], first["wait_seconds"], first["fallback"],
+                          first["billed_seconds"]), (4, 22, 1.23, True, 60))
+        self.assertAlmostEqual(transcribe.cost(first), 0.0045)
+        self.assertEqual((second["mode"], second["input_tokens"], second["output_tokens"]), ("live", 750, 90))
+        self.assertNotIn("fallback", second)
+
+    def test_openai_reports_billed_seconds(self):
+        reply = {"text": "Hallo", "usage": {"type": "duration", "seconds": 15}}
+        with patch.object(transcribe, "post_json", return_value=reply):
+            self.assertEqual(transcribe.openai_transcribe(b"x", "key", None, 5), "Hallo")
+        self.assertEqual(transcribe.LAST_USAGE, {"billed_seconds": 15})
