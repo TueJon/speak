@@ -3,7 +3,6 @@
 # transcribe, and paste at the cursor (Wayland or X11).
 #   speak          toggle dictation (bind this to a shortcut)
 #   speak cancel   throw the recording away, or stop a running transcription
-#   speak talk     start or end a spoken Workbench conversation
 #   speak app      open the window
 set -euo pipefail
 
@@ -14,7 +13,7 @@ LOG="$SPEAK_HOME/last-run.log"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/speak/config.json"
 
 case "${1:-}" in
-    ""|cancel|talk) ;;
+    ""|cancel) ;;
     app) exec "$HOME/.local/bin/speak-app" ;;
     *) exec "$VENV_PY" "$TR_SCRIPT" "$@" ;;
 esac
@@ -37,6 +36,8 @@ LOCK="$RUNDIR/state.lock"
 STATE="$RUNDIR/state"          # one word, read by speak-indicator
 CANCELLED="$RUNDIR/cancelled"  # set by a cancel press while the clip is being transcribed
 TR_PID="$RUNDIR/transcribe.pid"
+LIVE_PID="$RUNDIR/live.pid"      # live mode: live.py streams the recording while it grows
+LIVE_OUT="$RUNDIR/live.out"
 
 SND="/usr/share/sounds/freedesktop/stereo"
 notify() { notify-send -a "Speak" -t "${2:-3000}" "🎙 Speak" "$1" >/dev/null 2>&1 || true; }
@@ -56,7 +57,7 @@ cancelled() {
 state_set() { printf '%s' "$1" > "$STATE.tmp" 2>/dev/null && mv -f "$STATE.tmp" "$STATE" 2>/dev/null || true; }
 
 # Runs right before the microphone opens and right after it closes, as
-# `start|stop dictate|talk`: first the built-in "mute other apps" (stop always
+# `start|stop dictate`: first the built-in "mute other apps" (stop always
 # runs, so switching it off mid-recording still unmutes), then every executable
 # in hooks.d. Each step gets 3 s; a failure is logged and never blocks dictation.
 HOOK_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/speak/hooks.d"
@@ -73,6 +74,18 @@ run_hooks() {
     done
 }
 
+# Our own transcribe.py or live.py, not a reused PID.
+speak_process() {
+    [[ "$1" =~ ^[1-9][0-9]*$ && -O "/proc/$1" ]] &&
+        tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -qF -- "$SPEAK_HOME/"
+}
+stop_live() {
+    local pid
+    pid="$(cat "$LIVE_PID" 2>/dev/null)" || return 0
+    rm -f "$LIVE_PID" "$LIVE_OUT" "$RUNDIR/live.txt"
+    if speak_process "$pid"; then kill -TERM "$pid" 2>/dev/null || true; fi
+}
+
 # A stale PID or a zombie must not keep stop waiting or receive a signal.
 recorder_running() {
     local pid="$1"
@@ -81,44 +94,6 @@ recorder_running() {
     mapfile -d '' -t args 2>/dev/null < "/proc/$pid/cmdline" || return 1
     [[ ${#args[@]} -gt 1 && "${args[0]##*/}" == ffmpeg && "${args[-1]}" == "$WAV" ]]
 }
-
-# ---------- TALK: GPT-Live conversation through the Workbench's wb-voice ----------
-TALK_PID="$RUNDIR/talk.pid"
-talk_running() {
-    local pid
-    pid="$(cat "$TALK_PID" 2>/dev/null)" && [[ "$pid" =~ ^[1-9][0-9]*$ ]] &&
-        tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | grep -q -- "wb-voice"
-}
-if [[ "${1:-}" == talk ]]; then
-    exec 8>"$RUNDIR/talk.lock"
-    flock -w 2 8 || exit 0
-    if talk_running; then
-        # wb-voice closes the paid session and prints its length and cost.
-        kill -TERM "$(cat "$TALK_PID")"
-        exit 0
-    fi
-    WB_VOICE="${SPEAK_WB_VOICE:-$HOME/workbench/bin/wb-voice}"
-    if [[ ! -x "$WB_VOICE" ]]; then notify "wb-voice not found: $WB_VOICE"; exit 1; fi
-    if [[ -f "$PIDFILE" ]]; then notify "Finish the dictation first."; exit 0; fi
-    # A desktop session has no nvm on PATH, but wb-voice needs codex and uv.
-    codex="$(command -v codex || ls -t "$HOME"/.nvm/versions/node/*/bin/codex 2>/dev/null | head -1)"
-    export PATH="$HOME/.local/bin:$PATH${codex:+:$(dirname "$codex")}"
-    run_hooks start talk
-    (
-        "$WB_VOICE" ${SPEAK_WB_VOICE_ARGS:-} </dev/null >"$RUNDIR/talk.log" 2>&1 8>&- &
-        child=$!
-        echo "$child" > "$TALK_PID"
-        exec 8>&-
-        wait "$child" && status=0 || status=$?
-        rm -f "$TALK_PID"
-        run_hooks stop talk
-        if (( status == 0 )); then notify "Workbench talk ended. $(grep -o 'about \$[0-9.]*' "$RUNDIR/talk.log" | tail -1)"
-        else notify "Workbench talk failed. See the Talk page in the app." 6000; fi
-    ) </dev/null >/dev/null 2>&1 &
-    disown
-    play "$SND/bell.oga"
-    exit 0
-fi
 
 # Serialize presses. CRITICAL: bash fds opened with `exec N>` are NOT
 # close-on-exec, so any backgrounded/daemonizing child (ffmpeg recorder,
@@ -134,10 +109,7 @@ if ! flock -n 9; then
         if [[ "${1:-}" == cancel && "$(cat "$STATE" 2>/dev/null)" == transcribing ]]; then
             : > "$CANCELLED"
             pid="$(cat "$TR_PID" 2>/dev/null)" || pid=
-            if [[ "$pid" =~ ^[1-9][0-9]*$ && -O "/proc/$pid" ]] &&
-                tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "$TR_SCRIPT"; then
-                kill -TERM "$pid" 2>/dev/null || true
-            fi
+            if speak_process "$pid"; then kill -TERM "$pid" 2>/dev/null || true; fi
             cancelled
             exit 0
         fi
@@ -167,7 +139,7 @@ if [ -f "$PIDFILE" ]; then
     # SIGINT -> ffmpeg writes a clean WAV trailer; then TERM, then KILL.
     if recorder_running "$rec_pid"; then
         kill -INT "$rec_pid" 2>/dev/null || true
-        for _ in $(seq 1 50); do recorder_running "$rec_pid" || break; sleep 0.1; done
+        for _ in $(seq 1 500); do recorder_running "$rec_pid" || break; sleep 0.01; done
         if recorder_running "$rec_pid"; then
             kill -TERM "$rec_pid" 2>/dev/null || true
             for _ in $(seq 1 20); do recorder_running "$rec_pid" || break; sleep 0.1; done
@@ -185,24 +157,43 @@ if [ -f "$PIDFILE" ]; then
     done
     run_hooks stop dictate
 
-    if [[ "${1:-}" == cancel || -e "$CANCELLED" ]]; then rm -f "$WAV"; exit 0; fi
+    if [[ "${1:-}" == cancel || -e "$CANCELLED" ]]; then stop_live; rm -f "$WAV"; exit 0; fi
     if [ ! -s "$WAV" ]; then
+        stop_live
         notify "No audio captured (recorder didn't start?) — try again."
         exit 0
     fi
 
-    # In the background, so a cancel press can stop it.
-    SPEAK_DESKTOP=1 "$VENV_PY" "$TR_SCRIPT" "$WAV" >"$RUNDIR/text" 2>"$LOG" &
-    printf '%s\n' "$!" > "$TR_PID"
-    wait "$!" && status=0 || status=$?
-    rm -f "$WAV"   # don't leave captured audio sitting in tmpfs
-    text="$(cat "$RUNDIR/text" 2>/dev/null)" || text=
-    rm -f "$RUNDIR/text"
-    if [[ -e "$CANCELLED" ]]; then exit 0; fi
-    if (( status != 0 )); then
-        notify "Transcription failed — see $LOG"
-        exit 1
+    # Live mode: the text is mostly there already; live.py sends the rest and writes live.out.
+    # If it fails, the file is transcribed as usual below.
+    live=false
+    live_pid="$(cat "$LIVE_PID" 2>/dev/null)" || live_pid=
+    if speak_process "$live_pid"; then
+        printf '%s\n' "$live_pid" > "$TR_PID"
+        kill -USR1 "$live_pid" 2>/dev/null || true
+        for _ in $(seq 1 100); do speak_process "$live_pid" || break; sleep 0.1; done
+        if [[ -e "$CANCELLED" ]]; then stop_live; rm -f "$WAV"; exit 0; fi
+        if ! speak_process "$live_pid" && [[ -f "$LIVE_OUT" ]]; then
+            text="$(cat "$LIVE_OUT")"
+            live=true
+        fi
     fi
+    stop_live
+    if ! "$live"; then
+        # In the background, so a cancel press can stop it.
+        SPEAK_DESKTOP=1 "$VENV_PY" "$TR_SCRIPT" "$WAV" >"$RUNDIR/text" 2>"$LOG" &
+        printf '%s\n' "$!" > "$TR_PID"
+        wait "$!" && status=0 || status=$?
+        text="$(cat "$RUNDIR/text" 2>/dev/null)" || text=
+        rm -f "$RUNDIR/text"
+        if [[ -e "$CANCELLED" ]]; then rm -f "$WAV"; exit 0; fi
+        if (( status != 0 )); then
+            rm -f "$WAV"
+            notify "Transcription failed — see $LOG"
+            exit 1
+        fi
+    fi
+    rm -f "$WAV"   # don't leave captured audio sitting in tmpfs
     if [ -z "$text" ]; then notify "Nothing heard. Check the microphone."; exit 0; fi
 
     # Put the text on BOTH the clipboard and the primary selection so one
@@ -240,7 +231,6 @@ if [ -f "$PIDFILE" ]; then
     notify "✓ ${text:0:80}"
 else
     # ---------- START: begin recording ----------
-    if talk_running; then notify "End the Workbench talk first."; exit 0; fi
     state_set starting
     rm -f "$WAV"
     run_hooks start dictate
@@ -249,14 +239,21 @@ else
     # could never be stopped. A GNOME-spawned script has no controlling
     # tty, so a plain `&` already lets ffmpeg outlive this script.
     # 9>&- so ffmpeg does not inherit (and pin) the lock fd.
-    ffmpeg -hide_banner -loglevel error -nostdin \
-        -f pulse -i default -ac 1 -ar 16000 "$WAV" </dev/null >/dev/null 2>&1 9>&- &
+    # -flush_packets: the file grows as you speak, so live mode can read it. Named "Speak" and
+    # kept out of PipeWire's per-app memory, so a mute stored for ffmpeg never silences it.
+    PULSE_PROP='state.restore-props=false' ffmpeg -hide_banner -loglevel error -nostdin \
+        -f pulse -name Speak -i default -ac 1 -ar 16000 -flush_packets 1 "$WAV" </dev/null >/dev/null 2>&1 9>&- &
     rec_pid=$!
     # Keep the toggle lock until ffmpeg has exec'd. Before that, the
     # PID is our shell child but cannot be identified by recorder_running.
     for _ in {1..100}; do
         if recorder_running "$rec_pid"; then
             printf '%s\n' "$rec_pid" > "$PIDFILE"
+            if grep -q '"live": "on"' "$CONFIG" 2>/dev/null; then
+                rm -f "$LIVE_OUT" "$RUNDIR/live.txt"
+                "$VENV_PY" "$SPEAK_HOME/live.py" "$WAV" </dev/null >/dev/null 2>"$RUNDIR/live.log" 9>&- &
+                printf '%s\n' "$!" > "$LIVE_PID"
+            fi
             state_set recording
             play "$SND/bell.oga"
             # Load the local model while the user speaks, if this clip will need it.

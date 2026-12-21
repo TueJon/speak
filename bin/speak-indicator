@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Top-bar icon for speak.
 
-Shows recording / transcribing / Workbench talk and offers the actions as a
+Shows recording / transcribing and offers the actions as a
 menu. It just polls the one-word state file that
 the `speak` wrapper writes — no IPC, no dependency on it.
 
@@ -27,6 +27,7 @@ from gi.repository import GLib, Gtk
 runtime = os.environ.get("XDG_RUNTIME_DIR")
 RUNDIR = os.path.join(runtime, "speak") if runtime else f"/tmp/speak-{os.getuid()}"
 STATE = os.path.join(RUNDIR, "state")
+LIVE_TEXT = os.path.join(RUNDIR, "live.txt")
 os.makedirs(RUNDIR, mode=0o700, exist_ok=True)
 if os.path.islink(RUNDIR) or os.stat(RUNDIR).st_uid != os.getuid():
     sys.exit("Speak runtime directory is unsafe.")
@@ -38,7 +39,6 @@ try:
 except OSError:
     sys.exit(0)
 
-TALK_PID = os.path.join(RUNDIR, "talk.pid")
 BIN = os.path.expanduser("~/.local/bin/speak")
 IDLE_ICON = "audio-input-microphone-symbolic"
 
@@ -46,7 +46,6 @@ IDLE_ICON = "audio-input-microphone-symbolic"
 VIEW = {
     "recording":    ("media-record-symbolic",    " Recording"),
     "transcribing": ("content-loading-symbolic", " Transcribing…"),
-    "talk":         ("call-start-symbolic",      " Workbench"),
 }
 
 ind = AppInd.Indicator.new("speak", IDLE_ICON, AppInd.IndicatorCategory.APPLICATION_STATUS)
@@ -65,7 +64,6 @@ def add(label, *args):
 
 dictate = add("Start dictation", [])
 cancel = add("Discard", ["cancel"])
-talk = add("Talk to the Workbench", ["talk"])
 menu.append(Gtk.SeparatorMenuItem())
 paste = Gtk.CheckMenuItem(label="Paste automatically", active=core.auto_paste())
 paste.connect("toggled", lambda item: item.get_active() != core.auto_paste() and core.set_auto_paste(item.get_active()))
@@ -73,11 +71,13 @@ menu.append(paste)
 mute = Gtk.CheckMenuItem(label="Mute other apps while recording", active=core.mute_others())
 mute.connect("toggled", lambda item: item.get_active() != core.mute_others() and core.set_mute_others(item.get_active()))
 menu.append(mute)
+live = Gtk.CheckMenuItem(label="Live transcription", active=core.live_mode())
+live.connect("toggled", lambda item: item.get_active() != core.live_mode() and core.set_live_mode(item.get_active()))
+menu.append(live)
 add("Open Speak", ["app"])
 add("Hide this icon").connect("activate", lambda *_: Gtk.main_quit())
 menu.show_all()
 cancel.hide()
-talk.set_visible(os.access(os.environ.get("SPEAK_WB_VOICE", os.path.expanduser("~/workbench/bin/wb-voice")), os.X_OK))
 ind.set_menu(menu)
 ind.set_status(AppInd.IndicatorStatus.ACTIVE)
 
@@ -111,31 +111,51 @@ def sync_config():
         try:
             paste.set_active(core.auto_paste())
             mute.set_active(core.mute_others())
+            live.set_active(core.live_mode())
         except ValueError:
             pass  # a broken config must not stop the icon
 
 
+_shown = None
+
+
+def show_live_text(state):
+    """In live mode the panel shows the end of what has been heard so far."""
+    global _shown
+    text = ""
+    if state == "recording":
+        try:
+            with open(LIVE_TEXT, encoding="utf-8") as fh:
+                text = " ".join(fh.read().split())
+        except OSError:
+            pass
+    label = f" …{text[-40:]}" if len(text) > 40 else f" {text}" if text else VIEW.get(state, ("", ""))[1]
+    if label != _shown:
+        _shown = label
+        ind.set_label(label, " Transcribing… ")
+
+
 def poll():
-    global _last
+    global _last, _shown
     sync_config()
     try:
         with open(STATE) as fh:
             state = fh.read().strip()
     except OSError:
         state = "idle"
-    if state not in VIEW and os.path.exists(TALK_PID):
-        state = "talk"
     if state != _last:
         _last = state
         icon, panel = VIEW.get(state, (IDLE_ICON, ""))
         ind.set_icon_full(icon, state)
         ind.set_label(panel, " Transcribing… " if panel else "")
+        _shown = panel
         stop = "Stop and paste" if paste.get_active() else "Stop and copy"
         dictate.set_label(label(stop if state == "recording" else "Start dictation", "dictate"))
-        dictate.set_sensitive(state not in ("transcribing", "talk"))
+        dictate.set_sensitive(state != "transcribing")
         cancel.set_label(label("Discard recording" if state == "recording" else "Cancel transcription", "cancel"))
         cancel.set_visible(state in ("recording", "transcribing"))
-        talk.set_label(label("End Workbench talk" if state == "talk" else "Talk to the Workbench", "talk"))
+    if state == "recording":
+        show_live_text(state)
     return True  # keep the GLib timeout alive
 
 

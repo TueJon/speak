@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Speak
+Comment=Dictate into any app: press a shortcut, speak, press it again
+Exec=@BIN_DIR@/speak-app
+Icon=at.jonastuechler.Speak
+Categories=Utility;Accessibility;AudioVideo;
+Keywords=dictation;speech;voice;transcribe;Diktat;Sprache;
+StartupNotify=true
+StartupWMClass=at.jonastuechler.Speak
+Actions=dictate;discard;
+
+[Desktop Action dictate]
+Name=Start or stop dictation
+Exec=@BIN_DIR@/speak
+
+[Desktop Action discard]
+Name=Discard the recording
+Exec=@BIN_DIR@/speak cancel

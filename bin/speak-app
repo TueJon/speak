@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Speak window: dictate, history, settings, compare engines, Workbench talk.
+"""The Speak window: dictate, history, usage, settings, compare engines.
 
 It starts the same `speak` commands as the shortcuts and reads the files
 they write, so everything keeps working when the window is closed.
@@ -16,7 +16,9 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk
+from datetime import date, datetime, timedelta
+
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 DATA = Path.home() / ".local/share/speak"
 sys.path.insert(0, str(DATA))
@@ -25,17 +27,22 @@ import transcribe as core  # noqa: E402  (installed next to the model)
 BIN = str(Path.home() / ".local/bin/speak")
 PYTHON = str(DATA / "venv/bin/python")
 RUN = core.runtime_dir()
-WB_VOICE = Path(os.environ.get("SPEAK_WB_VOICE", Path.home() / "workbench/bin/wb-voice"))
+VERSION = "1.0"
+PROVIDERS = {"openai": "OpenAI", "gemini": "Google Gemini", "elevenlabs": "ElevenLabs", "soniox": "Soniox",
+             "deepgram": "Deepgram"}
 BACKENDS = [
-    ("openai", "OpenAI GPT-Transcribe", "Cloud. Best with mixed German and tech terms."),
-    ("gemini", "Google Gemini Transcribe", "Cloud."),
-    ("elevenlabs", "ElevenLabs Scribe v3", "Cloud."),
-    ("soniox", "Soniox v6", "Cloud."),
-    ("deepgram", "Deepgram Nova-3", "Cloud."),
-    ("local", "Cohere Transcribe 2 on this PC", "Private, works offline."),
+    ("openai", "Best with mixed German and tech terms."),
+    ("gemini", ""),
+    ("elevenlabs", ""),
+    ("soniox", ""),
+    ("deepgram", ""),
+    ("local", "Cohere Transcribe 2. Private, works offline."),
 ]
+LIVE = [("soniox", "Soniox", "$0.12 per hour. Strong with German and English in one sentence."),
+        ("openai", "OpenAI", "$0.017 per minute.")]
 ENGINE_NAMES = {"gpt-transcribe": "OpenAI", "gemini-transcribe-1": "Gemini", "scribe_v3": "ElevenLabs",
-                "stt-async-v6": "Soniox", "nova-3": "Deepgram", "local": "On this PC"}
+                "stt-async-v6": "Soniox", "nova-3": "Deepgram", "local": "On this PC",
+                "stt-rt-v6": "Soniox live", "gpt-live-transcribe": "OpenAI live"}
 
 
 def read(path):
@@ -55,20 +62,27 @@ class Window(Adw.ApplicationWindow):
         self.toasts = Adw.ToastOverlay()
         self.stack = Adw.ViewStack()
         header = Adw.HeaderBar(title_widget=Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE))
+        menu = Gio.Menu()
+        menu.append("About Speak", "win.about")
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu"))
+        about = Gio.SimpleAction.new("about", None)
+        about.connect("activate", self.show_about)
+        self.add_action(about)
         view = Adw.ToolbarView(content=self.toasts)
         view.add_top_bar(header)
         self.toasts.set_child(self.stack)
         self.set_content(view)
-        self.state = self.history_stamp = self.talk_text = None
+        self.state = self.history_stamp = None
         self.recorder = None
         self.keys = core.shortcuts()
         pages = [("dictate", "Dictate", "audio-input-microphone-symbolic", self.dictate_page()),
                  ("compare", "Compare", "view-list-symbolic", self.compare_page()),
+                 ("usage", "Usage", "utilities-system-monitor-symbolic", self.usage_page()),
                  ("settings", "Settings", "emblem-system-symbolic", self.settings_page())]
-        if os.access(WB_VOICE, os.X_OK):
-            pages.insert(1, ("talk", "Talk", "call-start-symbolic", self.talk_page()))
         for name, title, icon, page in pages:
             self.stack.add_titled_with_icon(page, name, title, icon)
+        self.stack.connect("notify::visible-child-name",
+                           lambda stack, _: stack.get_visible_child_name() == "usage" and self.show_usage())
         self.refresh()
         GLib.timeout_add(250, self.refresh)
         self.connect("close-request", self.on_close)
@@ -130,22 +144,13 @@ class Window(Adw.ApplicationWindow):
         for entry in reversed(core.read_history()[-50:]):
             engine = ENGINE_NAMES.get(entry.get("engine"), entry.get("engine"))
             when = entry.get("time", "").replace("T", " ")[:16]
-            self.rows.append(self.text_row(entry.get("text", ""), f"{when} · {engine} · {entry.get('seconds')} s"))
+            length = f" · {entry['audio_seconds']:.0f} s spoken" if entry.get("audio_seconds") else ""
+            self.rows.append(self.text_row(entry.get("text", ""),
+                                           f"{when} · {engine}{length} · ready {entry.get('seconds')} s after stop"))
         if not self.rows:
             self.rows.append(Adw.ActionRow(title="Nothing dictated yet"))
         for row in self.rows:
             self.history.add(row)
-
-    # ---- Workbench talk ------------------------------------------------------------------
-    def talk_page(self):
-        self.talk = self.button("Start talking", lambda *_: launch("talk"), "pill", "suggested-action")
-        self.talk_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
-                                      top_margin=12, bottom_margin=12, left_margin=12, right_margin=12,
-                                      vexpand=True, height_request=360)
-        self.talk_view.add_css_class("card")
-        return self.column(self.talk, self.hint(
-            f"Shortcut: {self.keys.get('talk') or 'none set'}. Codex does the work. Uses the default microphone and speakers. "
-            "Costs $0.05 per minute while it is open and ends after 5 quiet minutes."), self.talk_view)
 
     # ---- Compare -------------------------------------------------------------------------
     def compare_page(self):
@@ -161,8 +166,9 @@ class Window(Adw.ApplicationWindow):
         if self.recorder is None:
             clip.unlink(missing_ok=True)
             self.recorder = subprocess.Popen(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "pulse", "-i", "default",
-                 "-ac", "1", "-ar", "16000", str(clip)], stdin=subprocess.DEVNULL)
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "pulse", "-name", "Speak",
+                 "-i", "default", "-ac", "1", "-ar", "16000", str(clip)], stdin=subprocess.DEVNULL,
+                env={**os.environ, "PULSE_PROP": "state.restore-props=false"})
             self.sample.set_label("Stop and compare")
             return
         recorder, self.recorder = self.recorder, None
@@ -195,78 +201,295 @@ class Window(Adw.ApplicationWindow):
         self.sample.set_label("Record a sample")
         self.sample.set_sensitive(True)
 
+    # ---- Usage ---------------------------------------------------------------------------
+    def usage_page(self):
+        self.usage_groups = []
+        self.usage_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        return self.column(self.usage_box, self.hint(
+            "Estimated from the length of each recording and the providers' list prices. "
+            "Your provider's bill is what counts."))
+
+    def show_usage(self):
+        for group in self.usage_groups:
+            self.usage_box.remove(group)
+        entries = core.read_usage()
+        today = date.today()
+
+        def day(entry):
+            try:
+                return datetime.fromisoformat(entry["time"]).date()
+            except (KeyError, ValueError):
+                return None
+
+        def summary(selected):
+            minutes = sum(e["audio_seconds"] for e in selected) / 60
+            dollars = sum(core.cost(e) for e in selected)
+            return f"{len(selected)} recordings · {minutes:.1f} min · about ${dollars:.2f}"
+
+        periods = Adw.PreferencesGroup(title="Usage")
+        for title, first, last in (("Today", today, today),
+                                   ("Yesterday", today - timedelta(1), today - timedelta(1)),
+                                   ("Last 7 days", today - timedelta(6), today),
+                                   ("This month", today.replace(day=1), today),
+                                   ("All time", date.min, today)):
+            selected = [e for e in entries if (d := day(e)) and first <= d <= last]
+            periods.add(Adw.ActionRow(title=title, subtitle=summary(selected)))
+        engines = Adw.PreferencesGroup(title="By engine")
+        for engine in sorted({e.get("engine") for e in entries}, key=str):
+            selected = [e for e in entries if e.get("engine") == engine]
+            price = core.PRICES.get(engine)
+            note = f" · ${price * 60:.2f} per hour" if price else ""
+            engines.add(Adw.ActionRow(title=ENGINE_NAMES.get(engine, str(engine)), subtitle=summary(selected) + note))
+        if not entries:
+            engines.add(Adw.ActionRow(title="Nothing transcribed yet"))
+        self.usage_groups = [periods, engines]
+        if any(e.get("estimated") for e in entries):
+            note = Adw.PreferencesGroup(description="Older entries were reconstructed from the history and the "
+                                                    "shortcut presses; their length is an estimate.")
+            self.usage_groups.append(note)
+        for group in self.usage_groups:
+            self.usage_box.append(group)
+
     # ---- Settings ------------------------------------------------------------------------
     def settings_page(self):
+        self.settings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.settings_groups = []
+        self.paste = Adw.SwitchRow(title="Paste automatically", active=core.auto_paste(),
+                                   subtitle="Off: the text only goes to the clipboard.")
+        self.paste.connect("notify::active", lambda row, _: row.get_active() != core.auto_paste()
+                           and core.set_auto_paste(row.get_active()))
+        self.mute = Adw.SwitchRow(title="Mute other apps while recording", active=core.mute_others(),
+                                  subtitle="Calls and other apps hear nothing while you dictate. You still hear them.")
+        self.mute.connect("notify::active", lambda row, _: row.get_active() != core.mute_others()
+                          and core.set_mute_others(row.get_active()))
+        self.live = Adw.SwitchRow(title="Live transcription", active=core.live_mode(),
+                                  subtitle="Streams while you speak: the text is ready right after the stop press, "
+                                           "and the top bar shows it as you go. Also in the top-bar menu.")
+        self.live.connect("notify::active", lambda row, _: row.get_active() != core.live_mode()
+                          and core.set_live_mode(row.get_active()))
+        self.words = Gtk.TextView(top_margin=12, bottom_margin=12, left_margin=12, right_margin=12,
+                                  height_request=220, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.words.add_css_class("card")
+        self.words.get_buffer().set_text(read(core.vocabulary_path()))
+        self.build_settings()
+        return self.column(self.settings)
+
+    def build_settings(self):
+        """(Re)build the groups that depend on keys and models."""
+        for group in self.settings_groups:
+            self.settings.remove(group)
+            for row in getattr(group, "kept", ()):
+                group.remove(row)
         config = core.read_config()
+        groups = []
+
         engines = Adw.PreferencesGroup(
             title="Engine", description="If your choice fails, the other cloud engines with a key follow in this "
                                         "order, then this PC. Clips over 10 minutes stay on this PC.")
         first = None
         current = config.get("backend", "local")
-        for backend, title, subtitle in BACKENDS:
+        for backend, subtitle in BACKENDS:
             usable = backend == "local" or bool(core.api_key(config, backend))
+            title = "This PC" if backend == "local" else f"{PROVIDERS[backend]} · {core.model_for(backend, config)}"
             check = Gtk.CheckButton(active=backend == current, valign=Gtk.Align.CENTER, group=first)
             first = first or check
             check.connect("toggled", self.set_backend, backend)
-            row = Adw.ActionRow(title=title, subtitle=subtitle if usable else
-                                f"Needs a key: speak --configure {backend}",
+            row = Adw.ActionRow(title=title, subtitle=subtitle if usable else "Needs an API key, see below",
                                 activatable_widget=check, sensitive=usable)
             row.add_prefix(check)
             engines.add(row)
+        groups.append(engines)
+
+        live = Adw.PreferencesGroup(title="Live transcription")
+        live.add(self.live)
+        live.kept = [self.live]
+        chosen = core.live_backend(config)
+        first = None
+        for provider, title, subtitle in LIVE:
+            model = config.get(f"live_{provider}_model", "").strip() or core.LIVE_MODELS[provider]
+            usable = bool(core.api_key(config, provider))
+            check = Gtk.CheckButton(active=provider == chosen, valign=Gtk.Align.CENTER, group=first)
+            first = first or check
+            check.connect("toggled", self.set_config, "live_backend", provider)
+            row = Adw.ActionRow(title=f"{title} · {model}", subtitle=subtitle if usable else "Needs an API key",
+                                activatable_widget=check, sensitive=usable)
+            row.add_prefix(check)
+            live.add(row)
+        groups.append(live)
+
+        keys = Adw.PreferencesGroup(
+            title="API keys", description="Stored in ~/.config/speak/config.json, readable only by you. "
+                                          "A key can also come from an environment variable or an env file.")
+        for provider, name in PROVIDERS.items():
+            source = core.key_source(config, provider)
+            row = Adw.ActionRow(title=name, subtitle={None: "No key", "settings": "Stored in Speak",
+                                                      "environment": f"From ${core.KEY_NAMES[provider]}"}.get(
+                                    source, source and source.replace("file ", "From ")))
+            if source:
+                row.add_suffix(self.small_button("Test", self.test_key, provider))
+            row.add_suffix(self.small_button("Change…" if source else "Add…", self.ask_key, provider))
+            if source in ("settings",) or (source or "").startswith("file "):
+                row.add_suffix(self.small_button("Remove", self.remove_key, provider, "destructive-action"))
+            keys.add(row)
+        groups.append(keys)
+
+        models = Adw.PreferencesGroup(
+            title="Models", description="Leave a field empty for the default. A model the provider does not "
+                                        "offer fails, and the next engine takes over; the Compare page shows it.")
+        fields = [(f"{p}_model", PROVIDERS[p], core.DEFAULT_MODELS[p]) for p in PROVIDERS]
+        fields += [(f"live_{p}_model", f"{title} live", core.LIVE_MODELS[p]) for p, title, _ in LIVE]
+        for key, title, default in fields:
+            row = Adw.EntryRow(title=f"{title} (default {default})", text=config.get(key, ""),
+                               show_apply_button=True)
+            row.connect("apply", self.save_model, key)
+            models.add(row)
+        groups.append(models)
+
+        output = Adw.PreferencesGroup(title="Output")
+        output.add(self.paste)
+        output.add(self.mute)
+        output.kept = [self.paste, self.mute]
+        groups.append(output)
+
+        shortcuts = Adw.PreferencesGroup(title="Shortcuts")
+        keys_now = core.shortcuts()
+        change = self.small_button("Change…", lambda *_: subprocess.Popen(
+            ["gnome-control-center", "keyboard"], start_new_session=True))
+        shortcuts.set_header_suffix(change)
+        for action, title in (("dictate", "Start, stop and paste"), ("cancel", "Discard")):
+            shortcuts.add(Adw.ActionRow(title=title, subtitle=keys_now.get(action) or "Not set"))
+        groups.append(shortcuts)
+
         words = Adw.PreferencesGroup(
             title="Vocabulary", description="Names and terms the cloud engines should spell correctly, "
                                             "one per line. The first 100 are sent with each clip.")
-        self.words = Gtk.TextView(top_margin=12, bottom_margin=12, left_margin=12, right_margin=12,
-                                  height_request=220, wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        self.words.add_css_class("card")
-        self.words.get_buffer().set_text(read(core.vocabulary_path()))
         words.add(self.words)
-        output = Adw.PreferencesGroup(title="Output")
-        self.paste = Adw.SwitchRow(title="Paste automatically", active=core.auto_paste(),
-                                   subtitle="Off: the text only goes to the clipboard.")
-        self.paste.connect("notify::active", lambda row, _: row.get_active() != core.auto_paste()
-                           and core.set_auto_paste(row.get_active()))
-        output.add(self.paste)
-        self.mute = Adw.SwitchRow(title="Mute other apps while recording", active=core.mute_others(),
-                                  subtitle="Calls and other apps hear nothing while you dictate. You still hear them.")
-        self.mute.connect("notify::active", lambda row, _: row.get_active() != core.mute_others()
-                          and core.set_mute_others(row.get_active()))
-        output.add(self.mute)
-        return self.column(engines, output, words, self.button("Save vocabulary", self.save_words, "pill"))
+        words.kept = [self.words]
+        save = self.small_button("Save", self.save_words)
+        words.set_header_suffix(save)
+        groups.append(words)
+
+        self.settings_groups = groups
+        for group in groups:
+            self.settings.append(group)
+
+    @staticmethod
+    def small_button(label, handler, *args):
+        classes = [a for a in args if isinstance(a, str) and a.endswith("-action")]
+        args = [a for a in args if a not in classes]
+        button = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+        for name in classes or ["flat"]:
+            button.add_css_class(name)
+        button.connect("clicked", lambda *_: handler(*args))
+        return button
+
+    def toast(self, title, timeout=3):
+        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(title), timeout=timeout))
+
+    def set_config(self, check, key, value):
+        if check.get_active():
+            core.save_config({**core.read_config(), key: value})
 
     def set_backend(self, check, backend):
-        if check.get_active():
-            config = core.read_config()
-            config["backend"] = backend
-            core.save_config(config)
+        self.set_config(check, "backend", backend)
+
+    def save_model(self, row, key):
+        config = core.read_config()
+        model = row.get_text().strip()
+        if model:
+            config[key] = model
+        else:
+            config.pop(key, None)
+        core.save_config(config)
+        self.toast("Model saved")
+        GLib.idle_add(self.build_settings)
+
+    def test_key(self, provider):
+        self.toast(f"Testing the {PROVIDERS[provider]} key…", 1)
+
+        def work():
+            problem = core.check_key(provider)
+            GLib.idle_add(self.toast, f"{PROVIDERS[provider]}: " + (f"not working ({problem})" if problem
+                                                                     else "the key works"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def ask_key(self, provider):
+        dialog = Adw.AlertDialog(heading=f"{PROVIDERS[provider]} API key",
+                                 body="Speak stores it in its settings file, readable only by you. "
+                                      "It replaces a key that came from an env file.")
+        entry = Adw.PasswordEntryRow(title=core.KEY_NAMES[provider])
+        box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        box.add_css_class("boxed-list")
+        box.append(entry)
+        dialog.set_extra_child(box)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("save", "Save")
+        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("save")
+
+        def done(_, response):
+            if response != "save" or not entry.get_text().strip():
+                return
+            try:
+                core.set_key(provider, entry.get_text())
+            except ValueError as exc:
+                self.toast(str(exc))
+                return
+            self.build_settings()
+            self.test_key(provider)
+
+        dialog.connect("response", done)
+        dialog.present(self)
+
+    def remove_key(self, provider):
+        dialog = Adw.AlertDialog(heading=f"Remove the {PROVIDERS[provider]} key?",
+                                 body="Speak forgets the key or the env file it points to. "
+                                      "The env file itself stays.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("remove", "Remove")
+        dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def done(_, response):
+            if response == "remove":
+                core.set_key(provider, "")
+                self.build_settings()
+
+        dialog.connect("response", done)
+        dialog.present(self)
 
     def save_words(self, *_):
         buffer = self.words.get_buffer()
         text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
         core.write_private(core.vocabulary_path(), text.rstrip() + "\n")
-        self.toasts.add_toast(Adw.Toast(title="Vocabulary saved", timeout=2))
+        self.toast("Vocabulary saved", 2)
+
+    def show_about(self, *_):
+        Adw.AboutDialog(application_name="Speak", application_icon="at.jonastuechler.Speak", version=VERSION,
+                        developer_name="Jonas Tüchler", license_type=Gtk.License.MIT_X11,
+                        website="https://github.com/TueJon/speak",
+                        issue_url="https://github.com/TueJon/speak/issues",
+                        comments="Dictate into any app on GNOME: press a shortcut, speak, press it again.").present(self)
 
     # ---- Live state ----------------------------------------------------------------------
     def refresh(self):
         state = read(RUN / "state").strip() or "idle"
-        talking = (RUN / "talk.pid").exists()
         paste = core.auto_paste()
         self.paste.set_active(paste)
         self.mute.set_active(core.mute_others())
-        if (state, talking, paste) != self.state:
-            self.state = (state, talking, paste)
+        self.live.set_active(core.live_mode())
+        if (state, paste) != self.state:
+            self.state = (state, paste)
             recording = state == "recording"
             self.record.set_label({"recording": "Stop and copy", "transcribing": "Transcribing…"}.get(
                 state, "Start dictation"))
-            self.record.set_sensitive(state != "transcribing" and not talking)
+            self.record.set_sensitive(state != "transcribing")
             self.discard.set_visible(state in ("recording", "transcribing"))
             cancel = self.keys.get("cancel")
             self.status.set_label(f"Listening… {cancel} discards it." if recording and cancel else
                                   "Listening…" if recording else
                                   f"Press {self.keys.get('dictate') or 'your shortcut'} in any app: the text " +
                                   ("lands at your cursor." if paste else "goes to your clipboard."))
-            if hasattr(self, "talk"):
-                self.talk.set_label("End talk" if talking else "Start talking")
         try:
             stamp = core.history_path().stat().st_mtime_ns
         except OSError:
@@ -274,11 +497,6 @@ class Window(Adw.ApplicationWindow):
         if stamp != self.history_stamp:
             self.history_stamp = stamp
             self.show_history()
-        if hasattr(self, "talk_view") and (text := read(RUN / "talk.log").strip()) != self.talk_text:
-            self.talk_text = text
-            buffer = self.talk_view.get_buffer()
-            buffer.set_text(text)
-            self.talk_view.scroll_to_iter(buffer.get_end_iter(), 0, False, 0, 0)
         return True
 
     def on_close(self, *_):

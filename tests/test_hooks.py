@@ -30,8 +30,32 @@ else:
 """
 
 
-def stream(index, binary, mute=False):
-    return {"index": index, "mute": mute, "properties": {"application.process.binary": binary}}
+# Stands in for a stream that PipeWire opens muted, because it remembers the app's last mute.
+FAKE_PAREC = """#!{python}
+import json, os, signal, sys, time
+from pathlib import Path
+db, log = Path({db!r}), Path({log!r})
+name, value = next(a for a in sys.argv if a.startswith("--property="))[11:].split("=", 1)
+streams = json.loads(db.read_text())
+streams.append({{"index": 99, "mute": True, "properties": {{name: value, "application.process.id": str(os.getpid())}}}})
+db.write_text(json.dumps(streams))
+def bye(*_):
+    streams = json.loads(db.read_text())
+    mine = next(s for s in streams if s["index"] == 99)
+    log.write_text(f"{{name}}={{value}} muted={{mine['mute']}}")
+    db.write_text(json.dumps([s for s in streams if s["index"] != 99]))
+    sys.exit(0)
+signal.signal(signal.SIGTERM, bye)
+while True:
+    time.sleep(0.05)
+"""
+
+
+def stream(index, binary, mute=False, name=None):
+    properties = {"application.process.binary": binary}
+    if name:
+        properties["application.name"] = name
+    return {"index": index, "mute": mute, "properties": properties}
 
 
 class MuteMicsTests(unittest.TestCase):
@@ -44,6 +68,10 @@ class MuteMicsTests(unittest.TestCase):
         pactl = bin_dir / "pactl"
         pactl.write_text(FAKE_PACTL.format(python=sys.executable, db=str(self.db)))
         pactl.chmod(0o755)
+        self.parec_log = root / "parec.log"
+        parec = bin_dir / "parec"
+        parec.write_text(FAKE_PAREC.format(python=sys.executable, db=str(self.db), log=str(self.parec_log)))
+        parec.chmod(0o755)
         self.env = os.environ | {"PATH": f"{bin_dir}:{os.environ['PATH']}",
                                  "XDG_RUNTIME_DIR": str(root / "run")}
 
@@ -79,6 +107,23 @@ class MuteMicsTests(unittest.TestCase):
         self.db.write_text(json.dumps([stream(1, "obs", mute=True)]))
         self.hook("stop")
         self.assertEqual(self.mutes(), {1: True})
+
+
+    def test_a_stream_closed_while_muted_does_not_leave_its_app_muted(self):
+        self.db.write_text(json.dumps([stream(1, "ffmpeg", name="Lavf62"), stream(2, "Discord", name="Discord")]))
+        self.hook("start")
+        self.db.write_text(json.dumps([stream(2, "Discord", mute=True, name="Discord")]))
+        self.hook("stop")
+        self.assertEqual(self.mutes(), {2: False})
+        # A short stream under the closed app's name was opened and unmuted, so PipeWire forgets the mute.
+        self.assertEqual(self.parec_log.read_text(), "application.name=Lavf62 muted=False")
+
+    def test_speaks_own_recorder_is_never_muted(self):
+        self.db.write_text(json.dumps([stream(1, "ffmpeg", name="Speak"), stream(2, "chrome", name="Chrome")]))
+        self.hook("start")
+        self.assertEqual(self.mutes(), {1: False, 2: True})
+        self.hook("stop")
+        self.assertEqual(self.mutes(), {1: False, 2: False})
 
 
 class WrapperHookTests(unittest.TestCase):

@@ -8,10 +8,11 @@ app, terminals included. For **GNOME on Wayland or X11**.
   step in if it fails.
 - **Works offline**: Cohere Transcribe 2 runs on this PC (GPU through Vulkan, or
   CPU). It takes over when every cloud engine fails, or does everything if you choose it.
-- **A window** with history, engine choice, vocabulary, and a page that compares
-  the engines on your own voice. A **top-bar icon** shows what is running.
-- **Workbench talk**: a spoken conversation through the TWB Workbench's
-  `bin/wb-voice`, if that is installed.
+- **Live transcription** (switch in the top-bar menu): the audio streams while you
+  speak, the top bar shows the text as it comes, and it is ready right after you stop.
+- **A real GNOME app** with history, engines and models, API keys, vocabulary, a usage
+  page with estimated costs, and a page that compares the engines on your own voice.
+  A **top-bar icon** shows what is running.
 
 ## Install
 
@@ -34,10 +35,9 @@ only. `--cpu` keeps the local model off the GPU, `--gpu` undoes that. Needs Pyth
 |---|---|---|
 | **Ctrl+Alt+Space** | `speak` | Start; press again to stop and paste |
 | **Ctrl+Shift+Alt+Space** | `speak cancel` | Throw the recording away, or stop a running transcription |
-| **Ctrl+Alt+W** | `speak talk` | Start or end Workbench talk |
 | | `speak app` | Open the window |
 
-Change the shortcuts with `SHORTCUT='<Super>r' CANCEL_SHORTCUT='<Shift><Super>r' TALK_SHORTCUT='<Super>t' ./install.sh`
+Change the shortcuts with `SHORTCUT='<Super>r' CANCEL_SHORTCUT='<Shift><Super>r' ./install.sh`
 or in Settings → Keyboard; the top-bar menu and the window show the current ones. Ctrl+Alt+D is taken by GNOME's "show desktop".
 
 **Discard** plays two falling notes and leaves nothing behind. While recording, nothing
@@ -52,19 +52,29 @@ Ctrl+Shift+Alt+Space and discards. Solaar cannot read Shift itself on Wayland.
 "Paste automatically" in the top-bar menu or in Settings turns the paste off; the
 text then only goes to the clipboard.
 
-**Mute other apps while recording** (on by default, same places): while you dictate
-or talk to the Workbench, every other app that has the microphone open, such as
+**Live transcription** (top-bar menu and Settings, off by default) streams the
+recording to Soniox v6 real-time ($0.12 per hour) or OpenAI GPT-Live-Transcribe ($0.017
+per minute) while you speak. The panel shows the end of the text so far, and the final
+text is ready about 0.3 s after the stop press instead of 1–5 s. The recording still goes
+to a file first, so a failed stream costs nothing but time: the file is then transcribed
+the usual way. Live engines do not see the whole clip at once and may punctuate a little
+differently; the Compare page and the history show which engine wrote what.
+
+**Mute other apps while recording** (on by default, same places): while you dictate,
+every other app that has the microphone open, such as
 Discord, a browser call or a recorder, hears silence, and you still hear them. speak
 mutes those apps' own audio streams, like the per-app mute in the sound settings, and
 unmutes exactly those afterwards; the microphone itself is not touched, so speak still
 hears you. Apps show no mute icon, a mute you set yourself is kept, and an app that
-opens the microphone during the recording is not muted.
+opens the microphone during the recording is not muted. PipeWire remembers a mute per
+app; if a muted app closes its stream during the recording, speak resets that memory, so
+the app's next stream is not muted. speak's own recorder ("Speak") stays out of it.
 
 ## Plugins
 
 Every executable in `~/.config/speak/hooks.d/` runs as `<plugin> start dictate` right
-before the microphone opens and `<plugin> stop dictate` right after it closes (`talk` for
-Workbench talk), for example to pause music. Plugins run in name order after the
+before the microphone opens and `<plugin> stop dictate` right after it closes, for
+example to pause music. Plugins run in name order after the
 built-in mute, get 3 seconds each, and a failing one is only logged to
 `$XDG_RUNTIME_DIR/speak/hooks.log`.
 
@@ -76,12 +86,13 @@ chmod +x ~/.config/speak/hooks.d/pause-music
 
 ## Cloud engines
 
+Add, test and remove API keys in **Settings → API keys**, or in a terminal:
+
 ```bash
 speak --configure openai   # or gemini, elevenlabs, soniox, deepgram, local
 ```
 
-This asks for the API key and stores it in `~/.config/speak/config.json`
-(mode 0600). To keep a key in an existing env file, set `<NAME>_FILE` in that config
+Keys are stored in `~/.config/speak/config.json` (mode 0600). To keep a key in an existing env file, set `<NAME>_FILE` in that config
 instead, for `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ELEVEN_API_KEY`, `SONIOX_API_KEY` or
 `DEEPGRAM_API_KEY`. Without a choice everything stays local.
 
@@ -95,9 +106,12 @@ a failure. Clips over 10 minutes and silent clips are never sent. OpenAI costs $
 ([pricing](https://developers.openai.com/api/docs/pricing#transcription-models)),
 Gemini about $0.0032 ([pricing](https://aistudio.google.com/docs/pricing)).
 
+Settings → Models takes another model name per provider; empty means the default.
+
 Dictated text is kept in `~/.local/state/speak/history.jsonl` (last 200
 entries, mode 0600; "Clear" in the window deletes it). Audio is deleted right
-after transcription.
+after transcription. The usage page reads `usage.jsonl` next to it: one line per
+transcription with time, engine and length, no text, kept until you delete it.
 
 | Environment variable | Default | Meaning |
 |---|---|---|
@@ -105,7 +119,6 @@ after transcription.
 | `SPEAK_LANG` | German and English | Force one language, e.g. `de` |
 | `SPEAK_CLOUD_TIMEOUT` | 12–120 s by clip size | Per engine; then the next one takes over |
 | `SPEAK_PASTE_KEY` | `shift+insert` | Paste keystroke |
-| `SPEAK_WB_VOICE` | `~/workbench/bin/wb-voice` | Workbench talk command |
 
 ## Why these models
 
@@ -130,9 +143,11 @@ points are noise. Use the Compare page for your own voice.
 
 ```
 speak            toggle: mute_mics.py + plugins -> ffmpeg records -> transcribe.py -> clipboard -> Shift+Insert
+                 (live mode: live.py streams the growing file meanwhile and hands over the text)
 speak-indicator  top-bar icon, polls the state file
 speak-app        window, runs the same commands and reads the same files
-transcribe.py              cloud engines, local model server, history, comparison
+transcribe.py    cloud engines, local model server, history, usage, comparison
+live.py          streaming engines (Soniox, OpenAI Realtime) for live mode
 ```
 
 State and the recording live in `$XDG_RUNTIME_DIR/speak/` (tmpfs).
@@ -164,6 +179,10 @@ State and the recording live in `$XDG_RUNTIME_DIR/speak/` (tmpfs).
 - **The local model runs in its own server process.** Loading takes 5–12 s, so
   `transcribe.py --serve` keeps it warm and exits after 10 idle minutes to free
   the GPU memory. It starts with the recording when the clip will need it.
+- **Live mode reads the WAV while ffmpeg writes it** (`-flush_packets 1`) instead of
+  sharing a pipe, so a network failure can never break the recording; the file path is
+  the fallback. After the stop press live.py finalizes the stream, writes the text and
+  exits without waiting for a polite WebSocket close, which alone took 1.5 s.
 - **A discard press during the transcription does not wait for the lock.** The stop
   press holds it until the paste, so the discard press marks the run as cancelled and
   sends SIGTERM to `transcribe.py`; the stop press checks that mark before the upload and
@@ -197,5 +216,6 @@ rm -f ~/.local/bin/speak{,-indicator,-app}
 rm -f ~/.config/autostart/speak-indicator.desktop
 rm -f ~/.local/share/applications/at.jonastuechler.Speak.desktop
 rm -rf ~/.local/share/speak ~/.config/speak ~/.local/state/speak
+rm -f ~/.local/share/icons/hicolor/scalable/apps/at.jonastuechler.Speak.svg ~/.local/share/metainfo/at.jonastuechler.Speak.metainfo.xml
 # then remove the Speak entries in Settings → Keyboard → Keyboard Shortcuts
 ```

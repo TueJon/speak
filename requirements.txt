@@ -1,3 +1,4 @@
 transcribe-cpp==0.6.0
 transcribe-cpp-native==0.6.0
 numpy
+websockets==17.4

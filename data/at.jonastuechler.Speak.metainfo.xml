@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>at.jonastuechler.Speak</id>
+  <name>Speak</name>
+  <summary>Dictate into any app with a shortcut</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="at.jonastuechler">
+    <name>Jonas Tüchler</name>
+  </developer>
+  <description>
+    <p>Press a shortcut, speak, press it again: the text lands at your cursor, in any app, terminals included.</p>
+    <ul>
+      <li>Cloud engines (OpenAI, Gemini, ElevenLabs, Soniox, Deepgram) with automatic fallback, or a local model that works offline</li>
+      <li>Live transcription: the text is ready right after you stop, and the top bar shows it as you speak</li>
+      <li>Discard a recording with one shortcut</li>
+      <li>Your own vocabulary, a history, a comparison of the engines on your voice, and a usage page with estimated costs</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">at.jonastuechler.Speak.desktop</launchable>
+  <url type="homepage">https://github.com/TueJon/speak</url>
+  <url type="bugtracker">https://github.com/TueJon/speak/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0" date="2026-12-21"/>
+  </releases>
+</component>

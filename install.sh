@@ -7,7 +7,6 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SPEAK_HOME="$HOME/.local/share/speak"
 BIN_DIR="$HOME/.local/bin"
 SHORTCUT="${SHORTCUT:-}"            # Optional override of the dictation shortcut
-TALK_SHORTCUT="${TALK_SHORTCUT:-}"  # Optional override of the Workbench talk shortcut
 CANCEL_SHORTCUT="${CANCEL_SHORTCUT:-}"  # Optional override of the discard shortcut
 APT_PKGS=(curl ffmpeg libnotify-bin pulseaudio-utils python3-venv python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
     gir1.2-ayatanaappindicator3-0.1 libvulkan1)
@@ -48,23 +47,19 @@ install_scripts() {
     install_script "$REPO_DIR/transcribe.py" "$SPEAK_HOME/transcribe.py"
     install_script "$REPO_DIR/press_keys.py" "$SPEAK_HOME/press_keys.py"
     install_script "$REPO_DIR/mute_mics.py" "$SPEAK_HOME/mute_mics.py"
+    install_script "$REPO_DIR/live.py" "$SPEAK_HOME/live.py"
     install_script "$REPO_DIR/bin/speak" "$BIN_DIR/speak"
     install_script "$REPO_DIR/bin/speak-indicator" "$BIN_DIR/speak-indicator"
     install_script "$REPO_DIR/bin/speak-app" "$BIN_DIR/speak-app"
     mkdir -p "$SPEAK_HOME/sounds"
     install -m 0644 "$REPO_DIR"/sounds/*.oga "$SPEAK_HOME/sounds/"
-    local apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-    mkdir -p "$apps"
-    cat > "$apps/at.jonastuechler.Speak.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Speak
-Comment=Dictate into any app and talk to the Workbench
-Exec=$BIN_DIR/speak-app
-Icon=audio-input-microphone
-Categories=Utility;
-Keywords=dictation;speech;voice;Diktat;Sprache;
-EOF
+    local share="${XDG_DATA_HOME:-$HOME/.local/share}"
+    mkdir -p "$share/applications" "$share/icons/hicolor/scalable/apps" "$share/metainfo"
+    sed "s|@BIN_DIR@|$BIN_DIR|g" "$REPO_DIR/data/at.jonastuechler.Speak.desktop.in" \
+        > "$share/applications/at.jonastuechler.Speak.desktop"
+    install -m 0644 "$REPO_DIR/data/at.jonastuechler.Speak.svg" "$share/icons/hicolor/scalable/apps/"
+    install -m 0644 "$REPO_DIR/data/at.jonastuechler.Speak.metainfo.xml" "$share/metainfo/"
+    gtk-update-icon-cache -q -t "$share/icons/hicolor" 2>/dev/null || true
     local words="${XDG_CONFIG_HOME:-$HOME/.config}/speak/vocabulary.txt"
     if [[ ! -e "$words" ]]; then
         mkdir -p -m 700 "$(dirname "$words")"
@@ -177,13 +172,29 @@ PY
         register_shortcut "Speak" "$BIN_DIR/speak" "$SHORTCUT" "<Control><Alt>space" "$BIN_DIR/$OLD"
         register_shortcut "Speak: discard" "$BIN_DIR/speak cancel" "$CANCEL_SHORTCUT" "<Control><Shift><Alt>space" \
             "$BIN_DIR/$OLD cancel"
-        if [[ -x "${SPEAK_WB_VOICE:-$HOME/workbench/bin/wb-voice}" ]]; then
-            register_shortcut "Talk to the Workbench" "$BIN_DIR/speak talk" "$TALK_SHORTCUT" "<Control><Alt>w" \
-                "$BIN_DIR/$OLD talk"
-        fi
+        remove_talk_shortcut
     else
         warn "Not a GNOME session — bind $BIN_DIR/speak to a key yourself."
     fi
+}
+
+# Workbench talk left speak in December 2026 (it belongs to the Workbench); drop its shortcut.
+remove_talk_shortcut() {
+    python3 - "$BIN_DIR" "$OLD" <<'PY'
+import ast, subprocess, sys
+bin_dir, old = sys.argv[1:]
+B = "org.gnome.settings-daemon.plugins.media-keys"
+cur = subprocess.check_output(["gsettings", "get", B, "custom-keybindings"]).decode().strip()
+lst = [] if cur in ("@as []", "[]") else ast.literal_eval(cur)
+gone = [p for p in lst if ast.literal_eval(subprocess.check_output(
+    ["gsettings", "get", f"{B}.custom-keybinding:{p}", "command"]).decode().strip())
+    in (f"{bin_dir}/speak talk", f"{bin_dir}/{old} talk")]
+if gone:
+    subprocess.check_call(["gsettings", "set", B, "custom-keybindings", str([p for p in lst if p not in gone])])
+    for p in gone:
+        subprocess.call(["gsettings", "reset-recursively", f"{B}.custom-keybinding:{p}"])
+    print("  removed the Workbench talk shortcut")
+PY
 }
 
 install_engine() {
