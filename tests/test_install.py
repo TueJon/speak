@@ -43,7 +43,7 @@ class InstallTests(unittest.TestCase):
             env = os.environ | {
                 "PATH": f'{bin_dir}:{os.environ["PATH"]}', "SPEAK_TEST_LOG": str(root / "pip.log"),
                 "XDG_SESSION_TYPE": "x11", "XDG_CURRENT_DESKTOP": "",
-                "XDG_CONFIG_HOME": str(root / "config"), "XDG_DATA_HOME": str(root / "data"),
+                "XDG_CONFIG_HOME": str(root / "config"), "XDG_DATA_HOME": str(root / "share"),
                 "HOME": str(root / "home"), "XDG_STATE_HOME": str(root / "state"),
             }
 
@@ -63,9 +63,13 @@ class InstallTests(unittest.TestCase):
             run("--gpu", "--no-model")
             self.assertFalse((app / "local-cpu").exists())
             self.assertEqual(vocabulary.read_text(), "Mein Begriff\n")
-            desktop = (root / "data/applications/at.jonastuechler.Speak.desktop").read_text()
+            desktop = (root / "share/applications/at.jonastuechler.Speak.desktop").read_text()
             self.assertIn(f"Exec={bin_dir}/speak-app", desktop)
-            self.assertTrue((root / "data/icons/hicolor/scalable/apps/at.jonastuechler.Speak.svg").exists())
+            self.assertTrue((root / "share/icons/hicolor/scalable/apps/at.jonastuechler.Speak.svg").exists())
+            # The checkout's data/ is only read.
+            self.assertEqual(sorted(p.name for p in (REPO / "data").iterdir()),
+                             ["at.jonastuechler.Speak.desktop.in", "at.jonastuechler.Speak.metainfo.xml",
+                              "at.jonastuechler.Speak.svg"])
             self.assertTrue((app / "live.py").exists())
             self.assertTrue((app / "sounds/cancel.oga").is_file())
 
