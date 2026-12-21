@@ -113,7 +113,7 @@ class CancelTests(unittest.TestCase):
         self.assertEqual(self.speak("cancel"), 0)
         self.assertIn("-name Speak -i default ", self.calls())
         config = self.root / "config" / "speak" / "config.json"
-        config.parent.mkdir(parents=True)
+        config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text('{\n  "microphone": "alsa_input.usb-Mic-00.mono-fallback"\n}\n')
         self.assertEqual(self.speak(), 0)
         self.assertEqual(self.speak("cancel"), 0)
@@ -122,6 +122,29 @@ class CancelTests(unittest.TestCase):
         self.assertEqual(self.speak(), 0)
         self.assertEqual(self.speak("cancel"), 0)
         self.assertEqual(self.calls().count("-i default "), 2)
+
+    def write_config(self, text):
+        config = self.root / "config" / "speak" / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(text)
+
+    def test_subtle_sounds_play_at_the_chosen_volume(self):
+        self.write_config('{\n  "sounds": "subtle",\n  "sound_volume": "50"\n}\n')
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak("cancel"), 0)
+        sounds = [line for line in self.calls().splitlines() if line.startswith("sound ")]
+        self.assertEqual([line.split("/")[-1] for line in sounds], ["subtle-start.oga", "subtle-cancel.oga"])
+        self.assertTrue(all("--volume=32768 " in line for line in sounds))
+
+    def test_sounds_off_plays_nothing_and_a_bad_volume_falls_back(self):
+        self.write_config('{\n  "sounds": "off"\n}\n')
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak("cancel"), 0)
+        self.assertNotIn("sound ", self.calls())
+        self.write_config('{\n  "sound_volume": "999"\n}\n')
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak("cancel"), 0)
+        self.assertIn("sound --volume=65536 ", self.calls())
 
     def test_cancel_when_idle_does_nothing(self):
         self.assertEqual(self.speak("cancel"), 0)

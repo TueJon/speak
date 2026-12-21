@@ -853,6 +853,33 @@ class Window(Adw.ApplicationWindow):
         output.add(self.paste)
         output.add(self.mute)
         output.kept = [self.paste, self.mute]
+        styles = [("classic", "Classic", "The desktop's own sounds"), ("subtle", "Subtle", "Speak's own, short and quieter"),
+                  ("off", "Off", "Silent; notifications still show")]
+        sounds = Adw.ComboRow(title="Sounds", model=Gtk.StringList.new([t for _, t, _ in styles]))
+        current = core.sound_style(config)
+        sounds.set_selected([k for k, _, _ in styles].index(current))
+        sounds.set_subtitle(dict((k, d) for k, _, d in styles)[current])
+        listen = self.small_button("Listen", self.preview_sounds)
+        sounds.add_suffix(listen)
+
+        def style_changed(row, _):
+            key, _, subtitle = styles[row.get_selected()]
+            row.set_subtitle(subtitle)
+            core.save_config({**core.read_config(), "sounds": key})
+            volume.set_sensitive(key != "off")
+            listen.set_sensitive(key != "off")
+
+        sounds.connect("notify::selected", style_changed)
+        volumes = list(core.SOUND_VOLUMES)
+        volume = Adw.ComboRow(title="Sound volume", model=Gtk.StringList.new([f"{v} %" for v in volumes]))
+        level = core.sound_volume(config)
+        volume.set_selected(min(range(len(volumes)), key=lambda i: abs(volumes[i] - level)))
+        volume.connect("notify::selected", lambda row, _: core.save_config(
+            {**core.read_config(), "sound_volume": str(volumes[row.get_selected()])}))
+        volume.set_sensitive(current != "off")
+        listen.set_sensitive(current != "off")
+        output.add(sounds)
+        output.add(volume)
         groups.append(output)
 
         shortcuts = Adw.PreferencesGroup(title="Shortcuts")
@@ -961,6 +988,21 @@ class Window(Adw.ApplicationWindow):
 
         dialog.connect("response", done)
         dialog.present(self)
+
+    def preview_sounds(self, *_):
+        """Start, stop and done in a row, as they sound with the current choice."""
+        config = core.read_config()
+        style, volume = core.sound_style(config), core.sound_volume(config)
+
+        def work():
+            for event in ("start", "stop", "done"):
+                path = core.sound_file(event, style)
+                if path and path.exists():
+                    subprocess.run(["paplay", f"--volume={65536 * volume // 100}", str(path)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                    time.sleep(0.25)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def save_words(self, *_):
         buffer = self.words.get_buffer()

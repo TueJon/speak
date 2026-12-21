@@ -31,6 +31,10 @@ to a file first, so a failed stream costs nothing but time: the file is then tra
 the usual way. Live engines do not see the whole clip at once and may punctuate a little
 differently; the Compare page and the history show which engine wrote what.
 
+**Sounds** (Settings → Output): *Classic* plays the desktop's own sounds when you start, stop, finish and
+discard; *Subtle* plays Speak's own shorter, quieter set; *Off* is silent, and the notifications still show. The
+volume goes from 25 to 100 %; *Listen* plays the set once.
+
 **Mute other apps while recording** (on by default, same places): while you dictate,
 every other app that has the microphone open, such as
 Discord, a browser call or a recorder, hears silence, and you still hear them. speak
