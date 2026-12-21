@@ -46,6 +46,22 @@ cut off is recovered the next time Speak starts. *Discard* deletes it at once.
 until you delete it). With *All*, the history can play each dictation or transcribe it again. An hour of speech takes
 about 115 MB.
 
+### Long recordings
+
+From 10 minutes on, Speak asks before it transcribes, so a forgotten stop press costs nothing: the dialog shows the
+length, the engine, an estimated price and how long it will take. You can transcribe, use the local model for free, keep
+the recording for later or discard it. Without an answer within 5 minutes it is kept, not transcribed. While you still
+record, a reminder shows up at that length and each time it has doubled, and live transcription stops streaming there; the
+whole recording is then transcribed after your OK. *Try all again* and `speak retry` leave long recordings out; start them
+one by one. **Settings → Recordings → Ask before transcribing** changes the length or switches the question off.
+
+### Space before the text
+
+Dictate a second sentence right behind the first and Speak puts the missing space in between; behind a space, a line break
+or an opening bracket it adds none. It reads the character at the cursor through the desktop's accessibility interface and
+neither stores nor sends it. Many browsers and Electron apps do not tell; there, Speak adds the space if your last
+dictation went into the same window within 3 minutes. **Settings → Output → Space before the text** switches it off.
+
 For a safety net without internet, download the local model in Settings → Engine.
 
 **Sounds** (Settings → Output): *Classic* plays the desktop's own sounds when you start, stop, finish and

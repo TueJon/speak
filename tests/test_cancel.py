@@ -199,6 +199,57 @@ class CancelTests(unittest.TestCase):
         self.assertEqual(sum(name.endswith(".wav") for name in self.recordings()), 2)
         self.assertEqual(sum(name.endswith(".txt") for name in self.recordings()), 2)
 
+    def long_recording(self, answer):
+        """A 2 min recording with the limit at 1 min; the dialog is a stand-in that answers at once."""
+        self.write_config('{\n  "confirm_minutes": "1"\n}\n')
+        (self.root / "app/confirm.py").write_text(
+            f"import sys; open({str(self.root / 'asked')!r}, 'w').write(sys.argv[1]); print({answer!r})\n")
+        (self.root / "release").touch()
+        self.assertEqual(self.speak(), 0)
+        with open(self.clips / "current.wav", "ab") as file:
+            file.truncate(120 * 32000)
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual((self.root / "asked").read_text(), "120")
+        self.assertEqual((self.state / "state").read_text(), "idle")
+
+    def test_a_long_recording_is_transcribed_only_after_a_yes(self):
+        self.long_recording("yes")
+        self.assertIn("transcribe ", self.calls())
+        self.assertIn("paste", self.calls())
+        self.assertEqual(self.recordings(), [])
+
+    def test_a_long_recording_without_an_answer_is_kept_and_not_sent(self):
+        self.long_recording("later")
+        self.assertNotIn("\ntranscribe ", self.calls())
+        note, clip = self.recordings()
+        self.assertIn("waiting for your OK", (self.clips / note).read_text())
+
+    def test_a_long_recording_can_be_discarded(self):
+        self.long_recording("discard")
+        self.assertNotIn("\ntranscribe ", self.calls())
+        self.assertEqual(self.recordings(), [])
+
+    def test_a_short_recording_is_not_asked_about(self):
+        (self.root / "app/confirm.py").write_text(f"open({str(self.root / 'asked')!r}, 'w')\n")
+        (self.root / "release").touch()
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak(), 0)
+        self.assertFalse((self.root / "asked").exists())
+
+    def test_the_spaced_text_is_pasted_and_a_broken_helper_changes_nothing(self):
+        (self.root / "hooks.bash").write_text(HOOKS.replace("cat >/dev/null; log", 'log "[$(cat)]"; log'))
+        (self.root / "release").touch()
+        for helper, pasted in (
+            ("import sys, time, pathlib\nsource = pathlib.Path(sys.argv[1])\nwhile not source.exists(): time.sleep(.01)\n"
+             "pathlib.Path(sys.argv[2]).write_text(' ' + source.read_text() + ' ')\n", "[ Hallo Welt ]"),
+            ("raise SystemExit(1)\n", "[Hallo Welt]"),
+        ):
+            (self.root / "calls").unlink(missing_ok=True)
+            (self.root / "app/spacing.py").write_text(helper)
+            self.assertEqual(self.speak(), 0)
+            self.assertEqual(self.speak(), 0)
+            self.assertIn(pasted, self.calls())
+
     def test_recover_leaves_a_running_recording_alone(self):
         self.assertEqual(self.speak(), 0)
         self.assertEqual(self.speak("recover"), 0)

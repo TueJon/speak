@@ -389,6 +389,33 @@ class RecordingTests(unittest.TestCase):
         self.assertTrue(path.exists())
         self.assertIsNone(transcribe.recordings()[0]["reason"])
 
+    def test_retrying_all_leaves_long_recordings_for_a_single_click(self):
+        transcribe.save_config({"confirm_minutes": "1"})
+        self.add("long", "Long recording, waiting for your OK", seconds=61)
+        with patch.object(transcribe, "transcribe", return_value=("Servus.", "local")) as engine:
+            (clip, text, problem), = transcribe.retry()
+            self.assertIsNone(text)
+            self.assertIn("speak retry long", problem)
+            engine.assert_not_called()
+            self.assertEqual(list(transcribe.retry("long")), [("long", "Servus.", None)])
+
+    def test_the_estimate_names_the_engine_that_takes_the_length(self):
+        transcribe.save_config({"backend": "openai", "OPENAI_API_KEY": "x", "SONIOX_API_KEY": "x"})
+        self.assertEqual(transcribe.describe(transcribe.estimate(660)), "OpenAI, about $0.05, ready in about 25 s")
+        plan = transcribe.estimate(47 * 60)
+        self.assertEqual((plan["provider"], round(plan["cost"], 2)), ("soniox", 0.08))
+        with patch.object(transcribe, "notify"):
+            transcribe.note_problem("openai", transcribe.http_problem(402))
+        self.assertEqual(transcribe.estimate(660)["provider"], "soniox")
+        for _ in range(3):  # own experience beats the default
+            transcribe.add_usage("stt-async-v6", 100, wait=10)
+        self.assertEqual(transcribe.estimate(660)["wait"], 66)
+        self.assertEqual(transcribe.duration(3 * 3600 + 300), "3 h 5 min")
+        transcribe.save_config({"backend": "local"})
+        self.assertEqual(transcribe.describe(transcribe.estimate(660)), "On this PC, free")
+        transcribe.save_config({"confirm_minutes": "0"})
+        self.assertFalse(transcribe.is_long(99999))
+
     def test_old_recordings_go_after_the_chosen_time(self):
         for name, age in (("new", 1), ("old", 31)):
             self.add(name, "offline", age_days=age)

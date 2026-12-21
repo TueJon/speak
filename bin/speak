@@ -166,11 +166,15 @@ if ! flock -n 9; then
     if [[ "$(cat "$STATE" 2>/dev/null)" != starting ]] || ! flock -w 2 9; then
         # Cancel while the clip is transcribed: the stop press holding the lock
         # skips the upload if it has not started yet, and never pastes.
-        if [[ "${1:-}" == cancel && "$(cat "$STATE" 2>/dev/null)" == transcribing ]]; then
+        if [[ "${1:-}" == cancel && "$(cat "$STATE" 2>/dev/null)" =~ ^(transcribing|waiting)$ ]]; then
             : > "$CANCELLED"
             pid="$(cat "$TR_PID" 2>/dev/null)" || pid=
             if speak_process "$pid"; then kill -TERM "$pid" 2>/dev/null || true; fi
             cancelled
+            exit 0
+        fi
+        if [[ "$(cat "$STATE" 2>/dev/null)" == waiting ]]; then
+            notify "Speak waits for your answer about the long recording."
             exit 0
         fi
         notify "Busy — still transcribing the previous clip."
@@ -189,7 +193,10 @@ if [ -f "$PIDFILE" ]; then
     # ---------- STOP: finalize, transcribe, paste ----------
     # Clear the indicator on every exit path from here (success,
     # "nothing recognized", failure, paste-fail, ^C).
-    trap 'state_set idle; rm -f "$CANCELLED" "$TR_PID"' EXIT
+    spacing_pid=
+    rm -f "$RUNDIR"/spacing.*
+    trap 'state_set idle; rm -f "$CANCELLED" "$TR_PID" "$RUNDIR"/spacing.*
+        [[ -z "$spacing_pid" ]] || kill "$spacing_pid" 2>/dev/null || true' EXIT
     # Instant feedback the moment the stop press registers — BEFORE the
     # (up to ~1s) recorder shutdown and the slow transcription below — so
     # pressing stop never feels like "nothing happened".
@@ -224,6 +231,12 @@ if [ -f "$PIDFILE" ]; then
     run_hooks stop dictate
 
     if [[ "${1:-}" == cancel || -e "$CANCELLED" ]]; then stop_live; rm -f "$WAV"; exit 0; fi
+    # It gets ready while the clip is transcribed, so the look at the cursor costs no time later.
+    if ! grep -q -E '"(spacing|auto_paste)": "off"' "$CONFIG" 2>/dev/null; then
+        /usr/bin/python3 "$SPEAK_HOME/spacing.py" "$RUNDIR/spacing.in" "$RUNDIR/spacing.out" \
+            </dev/null >/dev/null 2>&1 9>&- &
+        spacing_pid=$!
+    fi
     if [ ! -s "$WAV" ]; then
         stop_live
         notify "No audio captured (recorder didn't start?) — try again."
@@ -246,9 +259,34 @@ if [ -f "$PIDFILE" ]; then
         fi
     fi
     stop_live
+    # A long recording may be a forgotten stop press: ask before it costs money. No answer keeps it.
+    backend=()
+    minutes="$(sed -n 's/^ *"confirm_minutes": "\([0-9]*\)",\{0,1\}$/\1/p' "$CONFIG" 2>/dev/null | head -1)" || minutes=
+    minutes=$((10#${minutes:-10}))
+    seconds=$(( $(stat -c %s "$WAV") / 32000 ))
+    if ! "$live" && (( minutes > 0 && seconds >= minutes * 60 )); then
+        state_set waiting
+        notify "Transcribe the $((seconds / 60)) min recording? Speak waits for your answer." 10000
+        /usr/bin/python3 "$SPEAK_HOME/confirm.py" "$seconds" >"$RUNDIR/answer" 2>"$LOG" 9>&- &
+        printf '%s\n' "$!" > "$TR_PID"
+        wait "$!" || true
+        answer="$(cat "$RUNDIR/answer" 2>/dev/null)" || answer=
+        rm -f "$RUNDIR/answer"
+        if [[ -e "$CANCELLED" ]]; then rm -f "$WAV"; exit 0; fi
+        case "$answer" in
+            yes) ;;
+            local) backend=(SPEAK_BACKEND=local) ;;
+            discard) rm -f "$WAV"; cancelled; exit 0 ;;
+            *)
+                keep_clip "Long recording, waiting for your OK" || true
+                notify "The $((seconds / 60)) min recording is saved, not transcribed. Open Speak to transcribe it." 10000
+                exit 0 ;;
+        esac
+        state_set transcribing
+    fi
     if ! "$live"; then
         # In the background, so a cancel press can stop it.
-        SPEAK_DESKTOP=1 "$VENV_PY" "$TR_SCRIPT" "$WAV" >"$RUNDIR/text" 2>"$LOG" &
+        env "${backend[@]}" SPEAK_DESKTOP=1 "$VENV_PY" "$TR_SCRIPT" "$WAV" >"$RUNDIR/text" 2>"$LOG" &
         printf '%s\n' "$!" > "$TR_PID"
         wait "$!" && status=0 || status=$?
         text="$(cat "$RUNDIR/text" 2>/dev/null)" || text=
@@ -271,6 +309,16 @@ if [ -f "$PIDFILE" ]; then
     fi
     rm -f "$WAV"
     if [ -z "$text" ]; then notify "Nothing heard. Check the microphone."; exit 0; fi
+
+    # A space between the last sentence at the cursor and this one. The text itself stays as it is.
+    plain="$text"
+    if ! grep -q -E '"(spacing|auto_paste)": "off"' "$CONFIG" 2>/dev/null; then
+        printf '%s' "$text" > "$RUNDIR/spacing.new" && mv -f "$RUNDIR/spacing.new" "$RUNDIR/spacing.in"
+        [[ -z "$spacing_pid" ]] || wait "$spacing_pid" || true
+        spaced="$(cat "$RUNDIR/spacing.out" 2>/dev/null; printf x)"
+        spaced="${spaced%x}"
+        if [[ "$spaced" == *"$text"* ]]; then text="$spaced"; fi
+    fi
 
     # Put the text on BOTH the clipboard and the primary selection so one
     # keystroke pastes everywhere: VTE terminals (gnome-terminal, ptyxis)
@@ -315,7 +363,7 @@ if [ -f "$PIDFILE" ]; then
         exit 0
     fi
     play done
-    notify "✓ ${text:0:80}"
+    notify "✓ ${plain:0:80}"
 else
     # ---------- START: begin recording ----------
     state_set starting

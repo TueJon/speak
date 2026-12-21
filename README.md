@@ -40,6 +40,7 @@ Open **Speak**, choose an engine and check your microphone. See the [installatio
 - **Live preview.** See words in the top bar as you speak with Soniox or OpenAI.
 - **Engine choice.** Dictate offline with Cohere Transcribe 2, or [choose a cloud engine](docs/engines.md) and add your API key. Supply names and technical terms in your vocabulary.
 - **Nothing gets lost.** If an engine fails, the next one takes over, down to the local model. If all fail, the recording is kept and you [try again](docs/usage.md#when-a-transcription-fails) with one click.
+- **No surprise bills.** Forgot to stop? From 10 minutes on, Speak shows length, price and time and [asks first](docs/usage.md#long-recordings).
 - **During calls.** Speak can mute other apps already using the microphone while you dictate.
 - **After dictation.** Paste at the cursor or keep the text on the clipboard. Copy a past dictation from History and check minutes, words and estimated cost in Statistics.
 - **Compare engines.** Transcribe the same recording with several engines and compare their wording.

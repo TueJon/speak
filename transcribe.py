@@ -511,6 +511,66 @@ def prune_recordings():
                 delete_recording(recording["clip"])
 
 
+# ---- Long recordings ----------------------------------------------------------------------
+# A forgotten stop press must not cost money: from this length on, Speak asks before it transcribes, live mode
+# stops streaming, and "try all again" leaves the clip alone.
+CONFIRM_MINUTES = (5, 10, 20, 30, 60, 0)  # 0: never ask
+
+
+def confirm_seconds(config=None):
+    config = read_config() if config is None else config
+    value = config.get("confirm_minutes", "10")
+    return (int(value) if value.isdecimal() else 10) * 60
+
+
+def is_long(seconds):
+    return 0 < confirm_seconds() <= seconds
+
+
+def estimate(seconds, provider=None):
+    """Which engine would take a clip of this length, what it costs (US$) and how long it takes (s, or None)."""
+    config = read_config()
+    if provider is None:
+        broken = {p for p, problem in read_problems().items() if problem["kind"] in NEEDS_USER}
+        fitting = [p for p in cloud_order(config) if seconds <= MAX_SECONDS[p] and api_key(config, p)]
+        provider = next((p for p in fitting if p not in broken), fitting[0] if fitting else "local")
+    engine = MODELS.get(provider, "local")
+    # This PC's own experience with the engine, once there is some; else what we measured.
+    speeds = sorted(e["wait_seconds"] / e["audio_seconds"] for e in read_usage()
+                    if e.get("engine") == engine and e.get("mode") == "file" and e["audio_seconds"] >= 30
+                    and isinstance(e.get("wait_seconds"), (int, float)))
+    if len(speeds) >= 3:
+        wait = seconds * speeds[len(speeds) // 2]
+    else:
+        wait = None if provider == "local" else 3 + seconds * 0.03
+    return {"provider": provider, "cost": seconds / 60 * PRICES.get(engine, 0.0), "wait": wait}
+
+
+def duration(seconds):
+    minutes = round(seconds / 60)
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min" if minutes else \
+        f"{round(seconds)} s"
+
+
+def about(seconds):
+    return f"about {duration(seconds) if seconds >= 90 else f'{max(5, round(seconds / 5) * 5)} s'}"
+
+
+def describe(plan):
+    """E.g. "Soniox, about $0.08, ready in about 45 s"."""
+    if plan["provider"] == "local":
+        parts = ["On this PC", "free"]
+    else:
+        parts = [PROVIDER_NAMES[plan["provider"]],
+                 f"about ${plan['cost']:.2f}" if plan["cost"] >= 0.01 else "less than $0.01"]
+    return ", ".join(parts + ([f"ready in {about(plan['wait'])}"] if plan["wait"] else []))
+
+
+def smart_spacing():
+    """A space between the dictation and the word or sentence it lands behind (spacing.py)."""
+    return read_config().get("spacing", "on") != "off"
+
+
 def current_clip():
     """The name bin/speak gave the running dictation, so a history entry can find its recording."""
     try:
@@ -525,6 +585,11 @@ def retry(clip=None):
         raise ValueError(f"No recording named {clip}.")
     for recording in recordings():
         if recording["clip"] != clip if clip is not None else recording["reason"] is None:
+            continue
+        if clip is None and is_long(recording["seconds"]):
+            plan = describe(estimate(recording["seconds"]))
+            yield recording["clip"], None, f"{duration(recording['seconds'])} long ({plan}), only on its own: " \
+                                           f"speak retry {recording['clip']}"
             continue
         name, path, note = recording["clip"], recording["path"], recording["path"].with_suffix(".txt")
         try:

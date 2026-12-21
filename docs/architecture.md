@@ -8,6 +8,8 @@ speak            toggle: mute_mics.py + plugins -> ffmpeg records -> transcribe.
 speak-indicator  top-bar icon, polls the state file
 speak-app        window, runs the same commands and reads the same files
 transcribe.py    cloud engines, local model server, history, usage, comparison
+confirm.py       the question before a long recording is transcribed
+spacing.py       the space between the text at the cursor and the dictation
 live.py          streaming engines (Soniox, OpenAI Realtime) for live mode
 ```
 
@@ -49,6 +51,11 @@ State lives in `$XDG_RUNTIME_DIR/speak/` (tmpfs), recordings in `~/.local/state/
   rename is plain shell, so it works even if Python or the venv is broken. A `current.wav` without a running recorder
   comes from a crash and is kept the same way (`speak recover`, run by the icon, the window and the next recording).
 - **The text is handed over before the history is written**, so a full disk cannot turn a finished text into a failure.
+- **`spacing.py` starts at the stop press and runs next to the transcription.** Loading AT-SPI and finding the focused text
+  takes a few hundred milliseconds; the last look before the paste then takes under 0.1 s. AT-SPI calls stay in its main
+  thread, a second thread hands the text over unchanged if an app hangs. gnome-shell is skipped: it answers slowly.
+- **A long recording is confirmed while the stop press holds the lock**, so the text still lands at the cursor: the dialog
+  closes, the focus returns, then the paste follows. A dialog that dies counts as "keep for later".
 - **A discard press during the transcription does not wait for the lock.** The stop
   press holds it until the paste, so the discard press marks the run as cancelled and
   sends SIGTERM to `transcribe.py`; the stop press checks that mark before the upload and
