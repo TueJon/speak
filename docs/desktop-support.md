@@ -1,0 +1,13 @@
+# Desktop support
+
+[← Speak](../README.md)
+
+| Desktop | Dictate | Paste at the cursor | Shortcuts set up by the installer | Top-bar icon |
+|---|---|---|---|---|
+| GNOME (Wayland, X11) | yes | yes | yes | yes, with the AppIndicator extension (preinstalled on Ubuntu) |
+| KDE Plasma, Sway, Hyprland and others | yes | X11: yes; Wayland: the text goes to the clipboard | no, the installer prints what to bind | where the desktop shows tray icons |
+
+On other desktops, bind `~/.local/bin/speak` (start/stop) and `~/.local/bin/speak cancel`
+(discard) yourself. KDE: System Settings → Keyboard → Shortcuts → Add New → Application →
+Speak, then give its actions a key. Sway: `bindsym Ctrl+Alt+space exec ~/.local/bin/speak`.
+Hyprland: `bind = CTRL ALT, space, exec, ~/.local/bin/speak`.

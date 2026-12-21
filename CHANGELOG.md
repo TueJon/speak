@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2 (2026-12-21)
+
+- New icon: a speech bubble holding a line of text that ends in a text cursor.
+- The README is a short visual overview with a diagram; the details moved to guides in `docs/`, and a brand guide is in
+  `docs/brand/`. Discard and privacy texts now say plainly that live audio reaches the provider while you speak.
+
 ## 1.0.1 (2026-12-21)
 
 - The installer's last line points new users to the app's setup assistant and warns only when `~/.local/bin` is
