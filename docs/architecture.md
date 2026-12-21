@@ -1,0 +1,59 @@
+# How Speak works
+
+[← Speak](../README.md)
+
+```
+speak            toggle: mute_mics.py + plugins -> ffmpeg records -> transcribe.py -> clipboard -> Shift+Insert
+                 (live mode: live.py streams the growing file meanwhile and hands over the text)
+speak-indicator  top-bar icon, polls the state file
+speak-app        window, runs the same commands and reads the same files
+transcribe.py    cloud engines, local model server, history, usage, comparison
+live.py          streaming engines (Soniox, OpenAI Realtime) for live mode
+```
+
+State and the recording live in `$XDG_RUNTIME_DIR/speak/` (tmpfs).
+
+## Design notes (non-obvious decisions)
+
+- **Paste = Shift+Insert, on clipboard *and* primary.** GNOME 49 Wayland
+  has no usable focused-window API (`Introspect` is `AccessDenied`, xdotool
+  can't see Wayland-native terminals), so per-app key selection isn't
+  possible. Shift+Insert is the one paste key that works both in VTE
+  terminals (which paste the *primary* selection) and in GTK/Qt/LibreOffice/
+  JetBrains apps (which paste the *clipboard*) — so the text is put on both.
+- **Clipboard paste, not key-typing.** Typing key codes would mangle the Austrian QWERTZ layout; `wtype` needs the virtual
+  keyboard protocol that GNOME/Mutter does not implement. Clipboard paste
+  is the only layout-safe route.
+- **`press_keys.py` sends the paste keys to mutter over D-Bus** (its private
+  RemoteDesktop interface, so a GNOME upgrade can break it). ydotool 1.x needs a
+  daemon, and a short-lived uinput keyboard was gone before mutter had opened it.
+  GNOME shows its screen-sharing icon for a moment. X11 uses `xdotool`.
+- **Lock fd is closed (`9>&-`) on every backgrounded child.** bash fds
+  from `exec N>` are inherited and are *not* close-on-exec, so `ffmpeg`/
+  `wl-copy`/`paplay` would otherwise keep the `flock` held and wedge
+  every later press as “busy”.
+- **No `setsid` for the recorder.** Under job control `setsid` may fork,
+  making `$!` the wrong PID so the recorder can never be stopped. A
+  GNOME-spawned script has no controlling tty, so a plain `&` already
+  lets `ffmpeg` outlive the script; STOP escalates SIGINT→TERM→KILL and
+  sweeps strays so a recorder can never run away.
+- **The local model runs in its own server process.** Loading takes 5–12 s, so
+  `transcribe.py --serve` keeps it warm and exits after 10 idle minutes to free
+  the GPU memory. It starts with the recording when the clip will need it.
+- **Live mode reads the WAV while ffmpeg writes it** (`-flush_packets 1`) instead of
+  sharing a pipe, so a network failure can never break the recording; the file path is
+  the fallback. After the stop press live.py finalizes the stream, writes the text and
+  exits without waiting for a polite WebSocket close, which alone took 1.5 s.
+- **A discard press during the transcription does not wait for the lock.** The stop
+  press holds it until the paste, so the discard press marks the run as cancelled and
+  sends SIGTERM to `transcribe.py`; the stop press checks that mark before the upload and
+  before the paste.
+- **Indicator is a separate polling daemon, not driven by the wrapper.**
+  A persistent panel item needs a long-lived process with a GLib loop;
+  the short-lived toggle script can't host one. Coupling them (signals/
+  socket) would risk wedging the hot paste path, so the wrapper only
+  writes a one-word state file and the daemon polls it (250 ms). GNOME
+  Wayland has no client window positioning and Mutter implements no
+  layer-shell, so an overlay window is out — an AppIndicator/SNI tray
+  item (via the GNOME extension) is the only robust top-bar option, and
+  it needs no logout once the extension is active.

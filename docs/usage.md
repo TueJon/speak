@@ -1,0 +1,42 @@
+# Using Speak
+
+[← Speak](../README.md)
+
+| Shortcut | Command | Action |
+|---|---|---|
+| **Ctrl+Alt+Space** | `speak` | Start; press again to stop and paste |
+| **Ctrl+Shift+Alt+Space** | `speak cancel` | Throw the recording away, or stop a running transcription |
+| | `speak app` | Open the window |
+
+Change the shortcuts with `SHORTCUT='<Super>r' CANCEL_SHORTCUT='<Shift><Super>r' ./install.sh`
+or in Settings → Keyboard; the top-bar menu and the window show the current ones. Ctrl+Alt+D is taken by GNOME's "show desktop".
+
+**Discard** plays two falling notes and prevents pasting. In file mode, discarding before
+you stop prevents upload. In live mode, audio already streamed has reached the provider.
+Cancelling during transcription stops the request, but the provider may still bill it.
+The top-bar menu and the window show Discard while either is running.
+
+A keyboard's own dictation key can follow both shortcuts: let it send Ctrl+Alt+Space
+(Solaar on a Logitech keyboard: `KeyPress` action); with Shift held, GNOME then sees
+Ctrl+Shift+Alt+Space and discards. Solaar cannot read Shift itself on Wayland.
+
+"Paste automatically" in the top-bar menu or in Settings turns the paste off; the
+text then only goes to the clipboard.
+
+**Live transcription** (top-bar menu and Settings, off by default) streams the
+recording to Soniox v6 real-time ($0.12 per hour) or OpenAI GPT-Live-Transcribe ($0.017
+per minute) while you speak. The panel shows the end of the text so far, and the final
+text is ready about 0.3 s after the stop press instead of 1–5 s. The recording still goes
+to a file first, so a failed stream costs nothing but time: the file is then transcribed
+the usual way. Live engines do not see the whole clip at once and may punctuate a little
+differently; the Compare page and the history show which engine wrote what.
+
+**Mute other apps while recording** (on by default, same places): while you dictate,
+every other app that has the microphone open, such as
+Discord, a browser call or a recorder, hears silence, and you still hear them. speak
+mutes those apps' own audio streams, like the per-app mute in the sound settings, and
+unmutes exactly those afterwards; the microphone itself is not touched, so speak still
+hears you. Apps show no mute icon, a mute you set yourself is kept, and an app that
+opens the microphone during the recording is not muted. PipeWire remembers a mute per
+app; if a muted app closes its stream during the recording, speak resets that memory, so
+the app's next stream is not muted. speak's own recorder ("Speak") stays out of it.
