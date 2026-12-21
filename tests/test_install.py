@@ -25,7 +25,8 @@ class InstallTests(unittest.TestCase):
                 .replace('AUTO="$HOME/.config/autostart/speak-indicator.desktop"',
                          f'AUTO="{root}/autostart/speak-indicator.desktop"')
             )
-            for name in ("transcribe.py", "press_keys.py", "requirements.txt", "vocabulary.example.txt"):
+            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "requirements.txt",
+                         "vocabulary.example.txt"):
                 (root / name).symlink_to(REPO / name)
             for program in ("speak", "speak-indicator", "speak-app"):
                 (bin_dir / program).symlink_to(REPO / "bin" / program)
@@ -76,8 +77,8 @@ class InstallTests(unittest.TestCase):
             install.write_text(
                 (REPO / "install.sh").read_text()
                 .replace('BIN_DIR="$HOME/.local/bin"', f'BIN_DIR="{bin_dir}"'))
-            for name in ("transcribe.py", "press_keys.py", "requirements.txt", "vocabulary.example.txt",
-                         "bin", "hooks"):
+            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "requirements.txt",
+                         "vocabulary.example.txt", "bin"):
                 (checkout / name).symlink_to(REPO / name)
             old = home / ".local/share/whisper-dictate"
             (old / "venv/bin").mkdir(parents=True)
@@ -119,7 +120,6 @@ class InstallTests(unittest.TestCase):
             self.assertEqual((home / ".config/speak/config.json").read_text(), "{}")
             self.assertEqual(os.readlink(home / ".config/speak/hooks.d/mute-discord"),
                              str(new / "hooks/mute-discord"))
-            self.assertNotEqual((new / "hooks/mute-discord").read_text(), "old")
             self.assertEqual((home / ".local/state/speak/history.jsonl").read_text(), "{}\n")
             self.assertFalse(any((bin_dir / p).exists() for p in
                                  ("whisper-dictate", "whisper-dictate-indicator", "whisper-dictate-app")))

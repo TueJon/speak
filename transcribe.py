@@ -97,6 +97,15 @@ def set_auto_paste(enabled):
     save_config({**read_config(), "auto_paste": "on" if enabled else "off"})
 
 
+def mute_others():
+    """Mute other apps' microphone streams (calls, browsers) while speak records."""
+    return read_config().get("mute_others", "on") != "off"
+
+
+def set_mute_others(enabled):
+    save_config({**read_config(), "mute_others": "on" if enabled else "off"})
+
+
 def vocabulary_path():
     return config_path().with_name("vocabulary.txt")
 

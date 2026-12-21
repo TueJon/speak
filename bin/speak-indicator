@@ -73,6 +73,9 @@ menu.append(Gtk.SeparatorMenuItem())
 paste = Gtk.CheckMenuItem(label="Paste automatically", active=core.auto_paste())
 paste.connect("toggled", lambda item: item.get_active() != core.auto_paste() and core.set_auto_paste(item.get_active()))
 menu.append(paste)
+mute = Gtk.CheckMenuItem(label="Mute other apps while recording", active=core.mute_others())
+mute.connect("toggled", lambda item: item.get_active() != core.mute_others() and core.set_mute_others(item.get_active()))
+menu.append(mute)
 add("Open Speak", ["app"])
 add("Hide this icon").connect("activate", lambda *_: Gtk.main_quit())
 menu.show_all()
@@ -100,7 +103,7 @@ def sync_shortcuts():
     return True
 
 
-def sync_paste():
+def sync_config():
     """Follow a change made in the window."""
     global _config_stamp
     try:
@@ -111,13 +114,14 @@ def sync_paste():
         _config_stamp = stamp
         try:
             paste.set_active(core.auto_paste())
+            mute.set_active(core.mute_others())
         except ValueError:
             pass  # a broken config must not stop the icon
 
 
 def poll():
     global _last
-    sync_paste()
+    sync_config()
     try:
         with open(STATE) as fh:
             state = fh.read().strip()
