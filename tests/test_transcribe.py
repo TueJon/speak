@@ -43,6 +43,27 @@ class CloudTranscriptionTests(unittest.TestCase):
         self.assertEqual(payload["generation_config"]["transcription_config"]["custom_vocabulary"], ["Keycloak"])
         self.assertEqual(base64.b64decode(payload["input"][0]["data"]), b"audio")
 
+    def test_gemini_through_vertex_uses_the_gcloud_token_and_project(self):
+        response = {"candidates": [{"content": {"parts": [{"text": "Grüß dich."}]}}],
+                    "usageMetadata": {"promptTokenCount": 113, "candidatesTokenCount": 5}}
+        with patch.dict(transcribe.VERTEX, project="demo", location="us"), \
+                patch.object(transcribe, "post_json", return_value=response) as post:
+            self.assertEqual(transcribe.gemini_transcribe(b"audio", "token", "de", 15, ["Keycloak"]), "Grüß dich.")
+        url, headers, body, timeout = post.call_args.args
+        self.assertEqual(url, "https://aiplatform.us.rep.googleapis.com/v1/projects/demo/locations/us"
+                              "/publishers/google/models/gemini-transcribe-1:generateContent")
+        self.assertEqual(headers["Authorization"], "Bearer token")
+        self.assertEqual(timeout, 15)
+        parts = json.loads(body)["contents"][0]["parts"]
+        self.assertEqual(base64.b64decode(parts[0]["inlineData"]["data"]), b"audio")
+        self.assertEqual(parts[1]["text"], "Vocabulary: Keycloak")
+
+    def test_vertex_project_makes_gcloud_the_gemini_key(self):
+        config = {"GEMINI_VERTEX_PROJECT": "demo", "GEMINI_API_KEY": "key"}
+        with patch.object(transcribe, "vertex_token", return_value="token"):
+            self.assertEqual(transcribe.api_key(config, "gemini"), "token")
+            self.assertEqual(transcribe.key_source(config, "gemini"), "gcloud demo")
+
     def test_openai_sends_audio_and_language_as_multipart(self):
         with patch.object(transcribe, "post_json", return_value={"text": "Servus."}) as post:
             self.assertEqual(transcribe.openai_transcribe(b"audio", "key", None, 15, ["Pull Request"]), "Servus.")

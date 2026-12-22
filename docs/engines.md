@@ -12,6 +12,10 @@ Keys are stored in `~/.config/speak/config.json` (mode 0600). To keep a key in a
 instead, for `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ELEVEN_API_KEY`, `SONIOX_API_KEY` or
 `DEEPGRAM_API_KEY`. Without a choice everything stays local.
 
+Gemini can also run through Vertex AI on a Google Cloud project instead of an API key: set
+`GEMINI_VERTEX_PROJECT` (and `GEMINI_VERTEX_LOCATION`, default `us`, where `gemini-transcribe-1` is offered) in that
+config. Speak then uses the login of `gcloud auth application-default login` and bills the project.
+
 The chosen engine comes first. If it fails, the others with a key follow in the order
 OpenAI, Gemini, ElevenLabs, Soniox, Deepgram, then the local model. A dropped
 connection is retried once; two unreachable providers in a row count as offline. If the

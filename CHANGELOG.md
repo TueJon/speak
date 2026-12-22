@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0 (2026-12-22)
+
+- **Gemini through Vertex AI.** With `GEMINI_VERTEX_PROJECT` in the config, Gemini uses your gcloud login and bills that
+  Google Cloud project instead of needing an API key.
+
 ## 1.2.0 (2026-12-22)
 
 - **Asks before long recordings.** From 10 minutes on (Settings → Recordings), a dialog shows length, engine, estimated price

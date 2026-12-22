@@ -37,6 +37,8 @@ PRICES = {"gpt-transcribe": 0.0045, "gemini-transcribe-1": 0.0032, "scribe_v3": 
           "stt-rt-v6": 0.12 / 60, "local": 0.0}
 HOSTS = {"openai": "api.openai.com", "gemini": "generativelanguage.googleapis.com",
          "elevenlabs": "api.elevenlabs.io", "soniox": "api.soniox.com", "deepgram": "api.deepgram.com"}
+# Gemini through Vertex AI: GEMINI_VERTEX_PROJECT (and GEMINI_VERTEX_LOCATION) in the config, gcloud's login as the key.
+VERTEX = {"project": "", "location": "us"}
 KEY_NAMES = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY", "elevenlabs": "ELEVEN_API_KEY",
              "soniox": "SONIOX_API_KEY", "deepgram": "DEEPGRAM_API_KEY"}
 PROVIDERS = ("local", *MODELS)
@@ -277,7 +279,9 @@ def model_for(provider, config=None):
 
 
 def key_source(config, provider):
-    """Where the key comes from: 'environment', 'settings', 'file <path>', or None."""
+    """Where the key comes from: 'environment', 'settings', 'file <path>', 'gcloud <project>', or None."""
+    if provider == "gemini" and (project := config.get("GEMINI_VERTEX_PROJECT", "").strip()):
+        return f"gcloud {project}" if api_key(config, provider) else None
     name = KEY_NAMES[provider]
     if os.environ.get(name):
         return "environment"
@@ -309,6 +313,8 @@ def check_key(provider, config=None):
     key = api_key(config, provider)
     if not key:
         return "no key"
+    if provider == "gemini" and config.get("GEMINI_VERTEX_PROJECT", "").strip():
+        return None
     url, headers = {
         "openai": ("https://api.openai.com/v1/models", {"Authorization": f"Bearer {key}"}),
         "gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", {"x-goog-api-key": key}),
@@ -642,8 +648,35 @@ def read_vocabulary():
     return [term for term in dict.fromkeys(terms) if not set(term) & set("<>{}[]\\")][:MAX_VOCABULARY]
 
 
+def vertex_host():
+    location = VERTEX["location"]
+    if location in ("us", "eu"):
+        return f"aiplatform.{location}.rep.googleapis.com"
+    return "aiplatform.googleapis.com" if location == "global" else f"{location}-aiplatform.googleapis.com"
+
+
+def vertex_token():
+    """An access token from gcloud's application default login, cached for 45 minutes."""
+    cache = history_path().with_name("vertex-token")
+    try:
+        if time.time() - cache.stat().st_mtime < 45 * 60 and (token := cache.read_text(encoding="ascii").strip()):
+            return token
+    except (OSError, UnicodeError):
+        pass
+    try:
+        token = subprocess.run(["gcloud", "auth", "application-default", "print-access-token"], capture_output=True,
+                               text=True, timeout=20, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if token:
+        write_private(cache, token)
+    return token or None
+
+
 def api_key(config, provider):
     """The key from the environment, the config, or an env-style file named by NAME_FILE."""
+    if provider == "gemini" and config.get("GEMINI_VERTEX_PROJECT", "").strip():
+        return vertex_token()
     name = KEY_NAMES[provider]
     if key := os.environ.get(name) or config.get(name):
         return key
@@ -711,6 +744,9 @@ def read_config():
     if not all(isinstance(value, str) for value in config.values()):
         raise ValueError("Dictation configuration values must be strings.")
     MODELS.update({p: config.get(f"{p}_model", "").strip() or m for p, m in DEFAULT_MODELS.items()})
+    VERTEX.update(project=config.get("GEMINI_VERTEX_PROJECT", "").strip(),
+                  location=config.get("GEMINI_VERTEX_LOCATION", "").strip() or "us")
+    HOSTS["gemini"] = vertex_host() if VERTEX["project"] else "generativelanguage.googleapis.com"
     return config
 
 
@@ -804,7 +840,27 @@ def note_usage(**values):
     LAST_USAGE.update({k: v for k, v in values.items() if isinstance(v, (int, float)) and not isinstance(v, bool)})
 
 
+def vertex_transcribe(audio, token, timeout, vocabulary):
+    parts = [{"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(audio).decode("ascii")}}]
+    if vocabulary:
+        parts.append({"text": "Vocabulary: " + ", ".join(vocabulary)})
+    result = post_json(
+        f"https://{vertex_host()}/v1/projects/{VERTEX['project']}/locations/{VERTEX['location']}"
+        f"/publishers/google/models/{MODELS['gemini']}:generateContent",
+        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        json.dumps({"contents": [{"role": "user", "parts": parts}]}).encode("utf-8"), timeout,
+    )
+    usage = result.get("usageMetadata") if isinstance(result.get("usageMetadata"), dict) else {}
+    note_usage(input_tokens=usage.get("promptTokenCount"), output_tokens=usage.get("candidatesTokenCount"))
+    try:
+        return "".join(part.get("text", "") for part in result["candidates"][0]["content"]["parts"])
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise CloudError("invalid transcription response") from None
+
+
 def gemini_transcribe(audio, key, lang, timeout, vocabulary=()):
+    if VERTEX["project"]:
+        return vertex_transcribe(audio, key, timeout, vocabulary)
     options = {"language_codes": [lang] if lang else list(LANGUAGES), "mode": "smart"}
     if vocabulary:
         options["custom_vocabulary"] = list(vocabulary)
