@@ -28,9 +28,7 @@ class ToggleTests(unittest.TestCase):
             recorder = root / "recorder.py"
             recorder.write_text(
                 "import signal, sys, time\n"
-                "from pathlib import Path\n"
                 "signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n"
-                "Path(sys.argv[-1]).write_bytes(b'audio')\n"
                 "while True: time.sleep(0.1)\n"
             )
             hooks = root / "hooks.bash"
@@ -39,6 +37,8 @@ class ToggleTests(unittest.TestCase):
                 "    printf '%s' \"$BASHPID\" > \"$SPEAK_TEST_ROOT/pre-exec.tmp\"\n"
                 "    mv \"$SPEAK_TEST_ROOT/pre-exec.tmp\" \"$SPEAK_TEST_ROOT/pre-exec\"\n"
                 "    while [[ ! -f \"$SPEAK_TEST_ROOT/release\" ]]; do sleep 0.01; done\n"
+                # A recorder stopped during startup can leave an empty WAV.
+                "    : > \"${@: -1}\"\n"
                 "    exec -a ffmpeg \"$SPEAK_TEST_PYTHON\" \"$SPEAK_TEST_ROOT/recorder.py\" \"$@\"\n"
                 "}\n"
                 "flock() {\n"
@@ -57,6 +57,7 @@ class ToggleTests(unittest.TestCase):
                 "BASH_ENV": str(hooks), "SPEAK_TEST_ROOT": str(root),
                 "SPEAK_TEST_PYTHON": sys.executable, "XDG_RUNTIME_DIR": str(runtime),
                 "XDG_STATE_HOME": str(root / "state"),
+                "XDG_CONFIG_HOME": str(root / "config"),
             }
 
             def wait_for(path):
