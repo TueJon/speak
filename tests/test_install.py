@@ -25,8 +25,9 @@ class InstallTests(unittest.TestCase):
                 .replace('AUTO="$HOME/.config/autostart/speak-indicator.desktop"',
                          f'AUTO="{root}/autostart/speak-indicator.desktop"')
             )
-            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "confirm.py", "spacing.py", "requirements.txt",
-                         "vocabulary.example.txt", "sounds", "live.py", "data", "get.sh", "VERSION"):
+            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "listen.py", "confirm.py", "spacing.py",
+                         "requirements.txt", "vocabulary.example.txt", "sounds", "live.py", "data", "get.sh",
+                         "VERSION"):
                 (root / name).symlink_to(REPO / name)
             for program in ("speak", "speak-indicator", "speak-app"):
                 (bin_dir / program).symlink_to(REPO / "bin" / program)
@@ -88,8 +89,9 @@ class InstallTests(unittest.TestCase):
             install.write_text(
                 (REPO / "install.sh").read_text()
                 .replace('BIN_DIR="$HOME/.local/bin"', f'BIN_DIR="{bin_dir}"'))
-            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "confirm.py", "spacing.py", "requirements.txt",
-                         "vocabulary.example.txt", "bin", "sounds", "live.py", "data", "get.sh", "VERSION"):
+            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "listen.py", "confirm.py", "spacing.py",
+                         "requirements.txt", "vocabulary.example.txt", "bin", "sounds", "live.py", "data", "get.sh",
+                         "VERSION"):
                 (checkout / name).symlink_to(REPO / name)
             old = home / ".local/share/whisper-dictate"
             (old / "venv/bin").mkdir(parents=True)

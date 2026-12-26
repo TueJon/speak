@@ -29,6 +29,7 @@ xdotool() { log "paste"; }
 # The venv python: --preload returns, a clip "transcribes" until released or killed.
 FAKE_PYTHON = """#!/bin/sh
 [ "$2" = --preload ] && exit 0
+case "$1" in */listen.py) exit 0 ;; esac
 echo "transcribe $2" >> "$SPEAK_TEST_ROOT/calls"
 while [ ! -f "$SPEAK_TEST_ROOT/release" ]; do sleep 0.02; done
 [ -f "$SPEAK_TEST_ROOT/fail" ] && { echo "speak: openai: HTTP 500; offline" >&2; exit 1; }
