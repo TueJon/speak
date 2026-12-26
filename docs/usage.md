@@ -46,6 +46,12 @@ cut off is recovered the next time Speak starts. *Discard* deletes it at once.
 until you delete it). With *All*, the history can play each dictation or transcribe it again. An hour of speech takes
 about 115 MB.
 
+### When the microphone is muted
+
+If Speak records but hears nothing, a notification says so while you still talk: after 2 seconds without any signal (a
+muted microphone), after 5 seconds without speech, and after 8 seconds if the signal disappears later. Click it away, or
+unmute: it closes by itself as soon as Speak hears you or the recording ends.
+
 ### Long recordings
 
 From 10 minutes on, Speak asks before it transcribes, so a forgotten stop press costs nothing: the dialog shows the

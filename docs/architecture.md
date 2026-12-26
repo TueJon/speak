@@ -8,6 +8,7 @@ speak            toggle: mute_mics.py + plugins -> ffmpeg records -> transcribe.
 speak-indicator  top-bar icon, polls the state file
 speak-app        window, runs the same commands and reads the same files
 transcribe.py    cloud engines, local model server, history, usage, comparison
+listen.py        the warning while a recording hears nothing
 confirm.py       the question before a long recording is transcribed
 spacing.py       the space between the text at the cursor and the dictation
 live.py          streaming engines (Soniox, OpenAI Realtime) for live mode

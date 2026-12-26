@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Says when it hears nothing.** If the microphone is muted or sends no sound, a notification appears while you are
+  still recording, and closes by itself once Speak hears you.
+
 ## 1.3.0 (2026-12-22)
 
 - **Gemini through Vertex AI.** With `GEMINI_VERTEX_PROJECT` in the config, Gemini uses your gcloud login and bills that

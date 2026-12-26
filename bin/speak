@@ -396,6 +396,9 @@ else
             fi
             state_set recording
             play start
+            # Says so while you still talk if the microphone is muted or sends nothing.
+            "$VENV_PY" "$SPEAK_HOME/listen.py" "$WAV" "$rec_pid" "${mic:-@DEFAULT_SOURCE@}" \
+                </dev/null >/dev/null 2>"$RUNDIR/listen.log" 9>&- &
             # Load the local model while the user speaks, if this clip will need it.
             "$VENV_PY" "$TR_SCRIPT" --preload </dev/null >/dev/null 2>&1 9>&- &
             exit 0
