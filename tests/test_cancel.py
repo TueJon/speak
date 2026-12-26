@@ -81,6 +81,25 @@ class CancelTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertIn(text, self.calls())
 
+    def test_with_the_gnome_extension_messages_go_to_its_file(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        shell = self.root / "gnome-shell"   # the wrapper asks for the name of the process
+        shell.symlink_to("/usr/bin/sleep")
+        process = subprocess.Popen([str(shell), "30"])
+        try:
+            (self.state / "overlay").write_text(f"{process.pid}\n")
+            self.assertEqual(self.speak(), 0)
+            self.assertEqual(self.speak("cancel"), 0)
+            self.assertIn("Dictation discarded.", (self.state / "message").read_text())
+            self.assertNotIn("notify", self.calls())
+        finally:
+            process.kill()
+            process.wait()
+        # A Shell that crashed left its file behind: notifications again.
+        self.assertEqual(self.speak(), 0)
+        self.assertEqual(self.speak("cancel"), 0)
+        self.assertIn("notify", self.calls())
+
     def test_cancel_while_recording_discards_the_clip_without_transcribing(self):
         self.assertEqual(self.speak(), 0)
         self.assertEqual((self.state / "state").read_text(), "recording")

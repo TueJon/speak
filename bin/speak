@@ -67,7 +67,18 @@ LIVE_PID="$RUNDIR/live.pid"      # live mode: live.py streams the recording whil
 LIVE_OUT="$RUNDIR/live.out"
 
 SND="/usr/share/sounds/freedesktop/stereo"
-notify() { notify-send -a "Speak" -t "${2:-3000}" "🎙 Speak" "$1" >/dev/null 2>&1 || true; }
+# The GNOME extension shows everything itself while it runs; it leaves its Shell's PID in the file "overlay".
+overlay() {
+    local pid
+    pid="$(cat "$RUNDIR/overlay" 2>/dev/null)" && [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == gnome-shell ]]
+}
+notify() {
+    if overlay; then
+        printf '%s\n%s\n%s' "$EPOCHREALTIME" "${2:-3000}" "$1" > "$RUNDIR/message.tmp" 2>/dev/null &&
+            mv -f "$RUNDIR/message.tmp" "$RUNDIR/message" 2>/dev/null && return 0
+    fi
+    notify-send -a "Speak" -t "${2:-3000}" "🎙 Speak" "$1" >/dev/null 2>&1 || true
+}
 # Sound feedback for start, stop, done and cancel. Settings → Sounds: classic (system sounds),
 # subtle (Speak's own, quieter) or off, at 25–100 % volume. Both written by transcribe.py's save_config.
 SOUND_STYLE="$(sed -n 's/^ *"sounds": "\([a-z]*\)",\{0,1\}$/\1/p' "$CONFIG" 2>/dev/null | head -1)" || SOUND_STYLE=
@@ -388,6 +399,7 @@ if [ -f "$PIDFILE" ]; then
     notify "✓ ${plain:0:80}"
 else
     # ---------- START: begin recording ----------
+    rm -f "$RUNDIR/live.txt" "$RUNDIR/silent"
     state_set starting
     if recover_clip; then notify "An interrupted recording was saved. Open Speak to transcribe it." 15000; fi
     rm -f "$WAV"

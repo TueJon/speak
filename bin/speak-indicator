@@ -12,6 +12,7 @@ import fcntl
 import os
 import subprocess
 import sys
+import time
 
 import gi
 
@@ -160,8 +161,24 @@ def remind(state):
     if limit and length >= max(limit, 2 * _reminded):
         _reminded = length
         stop = f" {_keys['dictate']} stops it." if _keys.get("dictate") else ""
-        subprocess.Popen(["notify-send", "-a", "Speak", "-u", "critical", f"Still recording: {core.duration(length)}",
-                          f"Nothing is transcribed before you say so.{stop}"])
+        title, text = f"Still recording: {core.duration(length)}", f"Nothing is transcribed before you say so.{stop}"
+        if overlay():
+            with open(os.path.join(RUNDIR, "message.tmp"), "w", encoding="utf-8") as fh:
+                fh.write(f"{time.time()}\n60000\n{title}. {text}")
+            os.replace(fh.name, os.path.join(RUNDIR, "message"))
+        else:
+            subprocess.Popen(["notify-send", "-a", "Speak", "-u", "critical", title, text])
+
+
+def overlay():
+    """The GNOME extension shows everything this icon would show, while it runs."""
+    try:
+        with open(os.path.join(RUNDIR, "overlay")) as fh:
+            pid = fh.read().strip()
+        with open(f"/proc/{pid}/comm") as fh:
+            return fh.read().strip() == "gnome-shell"
+    except OSError:
+        return False
 
 
 _shown = None
@@ -185,6 +202,9 @@ def show_live_text(state):
 
 def poll():
     global _last, _shown
+    status = AppInd.IndicatorStatus.PASSIVE if overlay() else AppInd.IndicatorStatus.ACTIVE
+    if ind.get_status() != status:
+        ind.set_status(status)
     sync_config()
     sync_failed()
     try:
