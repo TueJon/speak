@@ -18,3 +18,4 @@ labels: bug
 - `~/.local/share/speak/last-run.log`
 - `$XDG_RUNTIME_DIR/speak/live.log` (live mode)
 - `$XDG_RUNTIME_DIR/speak/hooks.log`
+- `$XDG_RUNTIME_DIR/speak/commands.log` (voice commands)
