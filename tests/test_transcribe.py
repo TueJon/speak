@@ -244,8 +244,24 @@ class CloudTranscriptionTests(unittest.TestCase):
         with self.assertRaisesRegex(transcribe.NotTranscribed, "OpenAI: HTTP 500.*no GPU"):
             self.run_chain(failed, local=ValueError("no GPU"))
 
+    def test_a_mac_transcribes_a_file_with_whisper_cpp(self):
+        with TemporaryDirectory() as directory, patch.object(transcribe, "MACOS", True), \
+                patch.object(transcribe, "whisper_cli", return_value="/bin/whisper-cli"), \
+                patch.object(transcribe, "ensure_local_model", return_value=Path("model.bin")), \
+                patch.object(transcribe, "read_vocabulary", return_value=["ARCHOS"]), \
+                patch.object(transcribe.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = " Grüß\n dich.\n".encode()
+            audio = Path(directory) / "recording.wav"
+            write_wav(audio)
+            self.assertEqual(transcribe.local_transcribe(audio, "de"), "Grüß dich.")
+            command = run.call_args.args[0]
+            self.assertTrue(command[command.index("-f") + 1].endswith(".wav"))
+            self.assertEqual(command[command.index("-l") + 1], "de")
+            self.assertEqual(command[command.index("--prompt") + 1], "ARCHOS")
+
     def test_the_local_model_is_tried_again_on_the_cpu(self):
-        with TemporaryDirectory() as directory, \
+        with TemporaryDirectory() as directory, patch.object(transcribe, "MACOS", False), \
                 patch.object(transcribe, "ask_local_model", side_effect=[ValueError("out of memory"), "lokal"]) as ask, \
                 patch.object(transcribe, "local_model_ready", return_value=True), \
                 patch("sys.stderr", new_callable=io.StringIO):

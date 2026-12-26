@@ -24,7 +24,7 @@ Press a shortcut to record. Press it again to paste what you said into the app y
 curl -fsSL https://raw.githubusercontent.com/TueJon/speak/main/get.sh | bash
 ```
 
-Open **Speak**, choose an engine and check your microphone. See the [installation guide](docs/install.md) for Ubuntu, Debian, Fedora, Arch and openSUSE instructions, updates and removal.
+Open **Speak**, choose an engine and check your microphone. See the [installation guide](docs/install.md) for Ubuntu, Debian, Fedora, Arch and openSUSE instructions, updates and removal. On a Mac, see [Speak for macOS](mac/README.md).
 
 ## Dictate
 
