@@ -10,6 +10,7 @@ speak-app        window, runs the same commands and reads the same files
 transcribe.py    cloud engines, local model server, history, usage, comparison
 listen.py        the warning while a recording hears nothing
 confirm.py       the question before a long recording is transcribed
+commands.py      voice commands: finds the phrase, runs the script; also `speak command`
 spacing.py       the space between the text at the cursor and the dictation
 live.py          streaming engines (Soniox, OpenAI Realtime) for live mode
 ```
@@ -55,6 +56,11 @@ State lives in `$XDG_RUNTIME_DIR/speak/` (tmpfs), recordings in `~/.local/state/
 - **`spacing.py` starts at the stop press and runs next to the transcription.** Loading AT-SPI and finding the focused text
   takes a few hundred milliseconds; the last look before the paste then takes under 0.1 s. AT-SPI calls stay in its main
   thread, a second thread hands the text over unchanged if an app hangs. gnome-shell is skipped: it answers slowly.
+- **A voice command counts as started when its script's own process has taken the job file**, not when a terminal command
+  returned. The text travels in that private file and reaches the script as `$SPEAK_TEXT`, never as code. A crash in
+  `commands.py` before that point pastes the text as usual.
+- **GNOME Terminal gets its tab over D-Bus**, because `gnome-terminal --tab` opens a window when called from outside. The
+  focused window's number comes from the order of its windows in AT-SPI; if the counts differ, a window opens instead.
 - **A long recording is confirmed while the stop press holds the lock**, so the text still lands at the cursor: the dialog
   closes, the focus returns, then the paste follows. A dialog that dies counts as "keep for later".
 - **A discard press during the transcription does not wait for the lock.** The stop

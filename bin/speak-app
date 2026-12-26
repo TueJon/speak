@@ -24,7 +24,8 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango, PangoCairo
 
 DATA = Path.home() / ".local/share/speak"
 sys.path.insert(0, str(DATA))
-import transcribe as core  # noqa: E402  (installed next to the model)
+import commands as voice  # noqa: E402  (installed next to the model)
+import transcribe as core  # noqa: E402
 
 BIN = str(Path.home() / ".local/bin/speak")
 PYTHON = str(DATA / "venv/bin/python")
@@ -900,8 +901,9 @@ class Window(Adw.ApplicationWindow):
             row.add_prefix(check)
             live.add(row)
         groups.append(live)
+        groups.append(self.commands_group())
 
-        mic = Adw.PreferencesGroup(title="Microphone")
+        mic =Adw.PreferencesGroup(title="Microphone")
         sources = [("", "System default")] + core.microphones()
         current = core.microphone(config)
         combo = Adw.ComboRow(title="Record from", model=Gtk.StringList.new([d for _, d in sources]))
@@ -1015,6 +1017,118 @@ class Window(Adw.ApplicationWindow):
         self.settings_groups = groups
         for group in groups:
             self.settings.append(group)
+
+    # ---- Voice commands ------------------------------------------------------------------
+    def commands_group(self):
+        self.commands = Adw.PreferencesGroup(title="Voice commands", description=(
+            "Start a dictation with a phrase you choose, and Speak runs your script instead of pasting. "
+            "Agents set them up with \"speak command\"."))
+        self.commands.set_header_suffix(self.small_button("Add…", self.edit_command, None))
+        self.command_rows = []
+        self.show_commands()
+        return self.commands
+
+    def commands_changed(self):
+        """Whether the list on disk is another one than the one shown, for example because an agent changed it."""
+        try:
+            stamp = voice.commands_path().stat().st_mtime_ns
+        except OSError:
+            stamp = 0
+        changed, self.commands_stamp = stamp != getattr(self, "commands_stamp", None), stamp
+        return changed
+
+    def show_commands(self):
+        self.commands_changed()
+        for row in self.command_rows:
+            self.commands.remove(row)
+        self.command_rows = []
+        try:
+            stored, problem = voice.read_commands(), None
+        except (OSError, ValueError) as exc:
+            stored, problem = [], str(exc)
+        for command in stored:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(command["name"]), title_lines=1, subtitle_lines=2,
+                                subtitle=GLib.markup_escape_text(
+                                    "Say " + " or ".join(f"“{phrase}”" for phrase in command["say"]) +
+                                    ("\nRuns in a terminal" if command["terminal"] else "\nRuns in the background")))
+            row.add_suffix(self.icon_button("document-edit-symbolic", "Edit", self.edit_command, command))
+            row.add_suffix(self.icon_button("user-trash-symbolic", "Remove", self.remove_command, command["name"]))
+            switch = Gtk.Switch(active=command["enabled"], valign=Gtk.Align.CENTER, tooltip_text="On or off")
+            switch.connect("notify::active", lambda s, _, name=command["name"]: self.change_commands(
+                voice.enable, name, s.get_active()))
+            row.add_suffix(switch)
+            self.command_rows.append(row)
+        if not stored:
+            self.command_rows.append(Adw.ActionRow(
+                title="The list cannot be read" if problem else "None yet",
+                subtitle=GLib.markup_escape_text(problem or "For example: say “new session”, then what it is about, and a "
+                                                            "terminal opens with your coding agent.")))
+        for row in self.command_rows:
+            self.commands.add(row)
+
+    def change_commands(self, change, *args):
+        """True if it worked; the problem is shown otherwise."""
+        try:
+            change(*args)
+        except (OSError, ValueError) as exc:
+            self.toast(str(exc), 5)
+            return False
+        finally:
+            GLib.idle_add(self.show_commands)
+        return True
+
+    def remove_command(self, name):
+        dialog = Adw.AlertDialog(heading=f"Remove “{name}”?", body="Its phrases and its script are deleted.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("remove", "Remove")
+        dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.connect("response", lambda _, response: response == "remove" and self.change_commands(voice.remove, name))
+        dialog.present(self)
+
+    def edit_command(self, command):
+        """Add a voice command, or change this one."""
+        old = command or {"name": "", "say": [], "run": "", "terminal": True, "enabled": True}
+        dialog = Adw.Dialog(title="Edit voice command" if command else "New voice command", content_width=500)
+        name = Adw.EntryRow(title="Name", text=old["name"])
+        say = Adw.EntryRow(title="Phrases, separated by commas", text=", ".join(old["say"]))
+        where = Adw.ComboRow(title="Run in", subtitle="Terminal: a new tab if a terminal has the focus, else a new window",
+                             model=Gtk.StringList.new(["Terminal", "Background"]))
+        where.set_selected(0 if old["terminal"] else 1)
+        fields = Adw.PreferencesGroup()
+        for row in (name, say, where):
+            fields.add(row)
+        script = Gtk.TextView(monospace=True, top_margin=12, bottom_margin=12, left_margin=12, right_margin=12,
+                              height_request=120, wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
+        script.add_css_class("card")
+        script.get_buffer().set_text(old["run"])
+        code = Adw.PreferencesGroup(title="Script", description=(
+            "Shell commands. What you say after the phrase is in \"$SPEAK_TEXT\"; keep the quotes. "
+            "Example: claude \"$SPEAK_TEXT\""))
+        code.add(script)
+        problem = Gtk.Label(wrap=True, xalign=0, visible=False)
+        problem.add_css_class("error")
+
+        def save(*_):
+            buffer = script.get_buffer()
+            try:
+                voice.put({**old, "name": name.get_text(), "say": say.get_text().split(","),
+                           "run": buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False),
+                           "terminal": where.get_selected() == 0}, replaces=command and command["name"])
+            except (OSError, ValueError) as exc:
+                problem.set_label(str(exc))
+                problem.set_visible(True)
+                return
+            self.show_commands()
+            dialog.close()
+
+        header = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+        header.pack_start(self.button("Cancel", lambda *_: dialog.close()))
+        header.pack_end(self.button("Save", save, "suggested-action"))
+        view = Adw.ToolbarView(content=self.column(fields, code, problem))
+        view.add_top_bar(header)
+        dialog.set_child(view)
+        dialog.set_content_height(560)
+        dialog.present(self)
 
     def recordings_group(self, config):
         group = Adw.PreferencesGroup(title="Recordings", description=(
@@ -1207,6 +1321,8 @@ class Window(Adw.ApplicationWindow):
         except OSError:
             stamp = 0
         self.show_problems()
+        if self.commands_changed():
+            self.show_commands()
         try:
             clips = core.recordings_dir().stat().st_mtime_ns
         except OSError:

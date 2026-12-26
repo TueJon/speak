@@ -4,6 +4,7 @@
 #   speak          toggle dictation (bind this to a shortcut)
 #   speak cancel   throw the recording away, or stop a running transcription
 #   speak retry    transcribe the recordings that failed again
+#   speak command  voice commands: list, add, test, ... (speak command --help)
 #   speak app      open the window
 #   speak update   install the latest release (or `git pull` a checkout install)
 #   speak version  print the installed version
@@ -33,6 +34,7 @@ update() {
 case "${1:-}" in
     ""|cancel|recover) ;;   # recover: keep a recording that a crash or a reboot cut off
     retry) shift; exec "$VENV_PY" "$TR_SCRIPT" --retry "$@" ;;
+    command) shift; exec /usr/bin/python3 "$SPEAK_HOME/commands.py" "$@" ;;
     app) exec "$HOME/.local/bin/speak-app" ;;
     version|--version) printf 'speak %s\n' "$(cat "$SPEAK_HOME/VERSION" 2>/dev/null || echo unknown)"; exit 0 ;;
     update) shift; update "$@" ;;
@@ -311,6 +313,21 @@ if [ -f "$PIDFILE" ]; then
     rm -f "$WAV"
     if [ -z "$text" ]; then notify "Nothing heard. Check the microphone."; exit 0; fi
 
+    # A voice command (commands.py) runs its script instead of the paste. Only status 0 (it runs) and status 1 with a
+    # message (it did not start) count; anything else, a crash included, pastes the text as usual.
+    failed_command=
+    if [[ -s "${CONFIG%/*}/commands.json" && ! -e "$CANCELLED" ]]; then
+        ran="$(printf '%s' "$text" | timeout 30 /usr/bin/python3 "$SPEAK_HOME/commands.py" dictated 2>>"$LOG" 9>&-)" &&
+            status=0 || status=$?
+        if (( status == 0 )); then
+            play done
+            notify "▶ ${ran:0:120}"
+            exit 0
+        fi
+        if (( status == 1 )) && [[ -n "$ran" ]]; then failed_command="$ran"; fi
+        if [[ -e "$CANCELLED" ]]; then exit 0; fi
+    fi
+
     # A space between the last sentence at the cursor and this one. The text itself stays as it is.
     plain="$text"
     if ! grep -q -E '"(spacing|auto_paste)": "off"' "$CONFIG" 2>/dev/null; then
@@ -346,6 +363,10 @@ if [ -f "$PIDFILE" ]; then
         else
             paste=(/usr/bin/python3 "$SPEAK_HOME/press_keys.py" "${SPEAK_PASTE_KEY:-shift+insert}")
         fi
+    fi
+    if [[ -n "$failed_command" ]]; then
+        notify "Voice command not started, the text is on the clipboard. ${failed_command:0:200}" 15000
+        exit 0
     fi
     # Written by transcribe.py's save_config, so the format is fixed.
     if grep -q '"auto_paste": "off"' "$CONFIG" 2>/dev/null; then

@@ -7,6 +7,7 @@
 | **Ctrl+Alt+Space** | `speak` | Start; press again to stop and paste |
 | **Ctrl+Shift+Alt+Space** | `speak cancel` | Throw the recording away, or stop a running transcription |
 | | `speak retry` | Transcribe the recordings that failed again |
+| | `speak command` | [Voice commands](commands.md): list, add, test |
 | | `speak app` | Open the window |
 
 Change the shortcuts with `SHORTCUT='<Super>r' CANCEL_SHORTCUT='<Shift><Super>r' ./install.sh`

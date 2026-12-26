@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Voice commands.** Start a dictation with a phrase you chose and Speak runs your script instead of pasting, in a new
+  terminal tab or window or in the background; what you say after the phrase is its input. Settings → Voice commands, or
+  `speak command` for scripts and coding agents.
 - **Says when it hears nothing.** If the microphone is muted or sends no sound, a notification appears while you are
   still recording, and closes by itself once Speak hears you.
 
