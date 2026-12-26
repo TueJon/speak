@@ -13,6 +13,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -47,6 +49,11 @@ LOCAL_MODEL = "cohere-transcribe-2.0-Q8_0.gguf"
 LOCAL_MODEL_URL = ("https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/"
                    + LOCAL_MODEL)
 LOCAL_MODEL_BYTES = 2_352_361_856
+# On a Mac the local engine is whisper.cpp (Homebrew: whisper-cpp), see mac/README.md.
+MACOS = sys.platform == "darwin"
+WHISPER_MODEL = "ggml-large-v3-turbo.bin"
+WHISPER_MODEL_BYTES = 1_624_555_275
+WHISPER_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + WHISPER_MODEL
 LOCAL_IDLE_SECONDS = 600  # the model server then exits and frees the GPU memory
 BYTES_PER_SECOND = 32_000  # what the recorder writes
 # The longest clip each provider takes: OpenAI 25 MB per file, Gemini 20 MB per request (base64 adds a third),
@@ -199,11 +206,79 @@ KEY_PAGES = {"openai": "https://platform.openai.com/api-keys", "gemini": "https:
              "deepgram": "https://console.deepgram.com"}
 
 
+def whisper_cli():
+    """The whisper.cpp program; an app started by macOS does not have Homebrew in its PATH."""
+    return next((p for p in (shutil.which("whisper-cli"), "/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli")
+                 if p and os.access(p, os.X_OK)), None)
+
+
+def whisper_model_path():
+    """Speak's own copy, or the one other whisper.cpp tools already downloaded."""
+    own = Path.home() / ".local/share/speak/models" / WHISPER_MODEL
+    shared = Path.home() / ".cache/whisper.cpp/models" / WHISPER_MODEL
+    return shared if shared.exists() and not own.exists() else own
+
+
+def whisper_transcribe(audio, lang):
+    program = whisper_cli()
+    if not program:
+        raise ValueError("Local transcription needs whisper.cpp: brew install whisper-cpp")
+    model = ensure_whisper_model()
+    # A file, not a pipe: whisper-cli prints no text when it reads from stdin. Mode 0600, deleted on close.
+    with NamedTemporaryFile(suffix=".wav") as clip:
+        clip.write(wav_bytes(Path(audio)))
+        clip.flush()
+        command = [program, "-m", str(model), "-f", clip.name, "-l", lang or "auto", "-nt", "-np", "-sns"]
+        if vocabulary := read_vocabulary():
+            command += ["--prompt", ", ".join(vocabulary)]
+        try:
+            done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=max(300, 4 * audio_seconds(audio)))
+        except subprocess.TimeoutExpired:
+            raise ValueError("Local transcription failed: it took too long") from None
+    if done.returncode:
+        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise ValueError(f"Local transcription failed: {lines[-1] if lines else f'status {done.returncode}'}")
+    text = " ".join(done.stdout.decode("utf-8", "replace").split())
+    return text if any(c.isalnum() for c in text) else ""  # noise comes back as "."
+
+
+def ensure_whisper_model():
+    """Download the model once. Only one process at a time writes the file, and only a complete one is used."""
+    path = whisper_model_path()
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(".part")
+    with open(path.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.exists():
+            return path
+        if not partial.exists() or partial.stat().st_size != WHISPER_MODEL_BYTES:
+            print(f"Downloading {WHISPER_MODEL} (1.6 GB, once)", file=sys.stderr)
+            try:
+                subprocess.run(["curl", "-fL", "--retry", "5", "--retry-all-errors", "-C", "-", "-sS",
+                                "-o", str(partial), WHISPER_MODEL_URL], check=True)
+            except subprocess.CalledProcessError as exc:
+                if partial.exists() and partial.stat().st_size > WHISPER_MODEL_BYTES:
+                    partial.unlink()
+                raise ValueError(f"The speech model could not be downloaded (curl status {exc.returncode})") from None
+        if partial.stat().st_size != WHISPER_MODEL_BYTES:
+            partial.unlink()
+            raise ValueError("The download of the speech model was damaged, try again")
+        partial.replace(path)
+    return path
+
+
 def local_model_path():
+    if MACOS:
+        return whisper_model_path()
     return data_dir() / "models" / LOCAL_MODEL
 
 
 def local_model_ready():
+    if MACOS and not whisper_cli():
+        return False
     return local_model_path().exists()
 
 
@@ -417,8 +492,10 @@ def read_problems():
 
 
 def notify(title, body):
+    command = ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+               "-e", "end run", title, body] if MACOS else ["notify-send", "-a", "Speak", title, body]
     try:
-        subprocess.run(["notify-send", "-a", "Speak", title, body], stdout=subprocess.DEVNULL,
+        subprocess.run(command, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=1, check=False)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -993,6 +1070,8 @@ def read_wav(audio):
 
 
 def ensure_local_model():
+    if MACOS:
+        return ensure_whisper_model()
     path = data_dir() / "models" / LOCAL_MODEL
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1079,6 +1158,8 @@ def start_local_server(device=None):
 
 def local_transcribe(audio, lang):
     """The local model; if it fails or its process dies (GPU memory, driver), once more on the CPU."""
+    if MACOS:
+        return whisper_transcribe(audio, lang)
     try:
         return ask_local_model(audio, lang)
     except TimeoutError:
@@ -1136,6 +1217,8 @@ def cloud_order(config):
 
 def preload():
     """Warm up the local model if this dictation will need it: chosen, or the cloud is unreachable."""
+    if MACOS:
+        return  # whisper.cpp loads in about a second
     for provider in cloud_order(read_config())[:OFFLINE_AFTER]:
         try:
             connect(provider)
@@ -1308,6 +1391,10 @@ def main():
                args.retry is not None)
     if sum(map(bool, actions)) != 1 or (args.compare and not args.audio):
         parser.error("provide one audio file or one action")
+    if MACOS:
+        # Discard stops us with SIGTERM. Leave through the normal way out, so that whisper-cli or the download
+        # stops too and the temporary copy of the recording is deleted.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         if args.configure:
             configure(args.configure)
