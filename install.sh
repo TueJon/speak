@@ -228,6 +228,7 @@ install_scripts() {
     install_script "$REPO_DIR/listen.py" "$SPEAK_HOME/listen.py"
     install_script "$REPO_DIR/confirm.py" "$SPEAK_HOME/confirm.py"
     install_script "$REPO_DIR/spacing.py" "$SPEAK_HOME/spacing.py"
+    install_script "$REPO_DIR/commands.py" "$SPEAK_HOME/commands.py"
     # `speak update` runs get.sh and needs to know where this copy came from.
     install_script "$REPO_DIR/get.sh" "$SPEAK_HOME/get.sh"
     install -m 0644 "$REPO_DIR/VERSION" "$SPEAK_HOME/VERSION"
