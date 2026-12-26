@@ -158,7 +158,7 @@ export default class Speak extends Extension {
         if (state === 'recording' || state === 'starting')
             this._bubble.silent(reason);
         else if (state === 'transcribing')
-            this._bubble.busy();
+            this._bubble.work();
         if (fresh) {
             const [, time, ...text] = message.split('\n');
             this._bubble.message(text.join('\n').trim(), Number(time) || 3000, ACTIVE.includes(state) && state !== 'transcribing');

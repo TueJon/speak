@@ -2,7 +2,7 @@
 # Runs a command inside a private headless GNOME Shell with the extension, its own home, bus and runtime folder.
 # Nothing in it reaches the real desktop, its sound or its settings, nor a graphics card (a headless Shell can
 # stall the NVIDIA driver of the real one).   tests/overlay_rig.sh COMMAND [ARGS...]
-# RIG_SIZE, RIG_SCHEME (default or prefer-dark) and OUT (folder for pictures) can be set.
+# RIG_SIZE, RIG_SLOW (4: everything four times slower, for a smooth film), RIG_SCHEME (default or prefer-dark) and OUT (folder for pictures) can be set.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RIG="$(mktemp -d "${TMPDIR:-/tmp}/speak-rig-XXXXXX")"
@@ -16,7 +16,7 @@ env -i PATH="$PATH" LANG=en_US.UTF-8 HOME="$RIG/home" RIG="$RIG" ROOT="$ROOT" OU
   XDG_RUNTIME_DIR="$RIG/run" XDG_CONFIG_HOME="$RIG/config" XDG_DATA_HOME="$RIG/data" XDG_STATE_HOME="$RIG/state" \
   XDG_CACHE_HOME="$RIG/cache" XDG_CURRENT_DESKTOP=ubuntu:GNOME XDG_SESSION_TYPE=wayland GSETTINGS_BACKEND=keyfile \
   LIBGL_ALWAYS_SOFTWARE=1 GDK_DEBUG=no-portals GTK_A11Y=none NO_AT_BRIDGE=1 PULSE_SERVER=none \
-  RIG_SIZE="${RIG_SIZE:-1280x800}" RIG_SCHEME="${RIG_SCHEME:-prefer-dark}" \
+  RIG_SIZE="${RIG_SIZE:-1280x800}" RIG_SLOW="${RIG_SLOW:-1}" RIG_SCHEME="${RIG_SCHEME:-prefer-dark}" \
   bwrap --dev-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent dbus-run-session -- bash -c '
     exec 3>&2 2>/dev/null
     export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"

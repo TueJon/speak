@@ -4,6 +4,7 @@
 
 Without `film` it checks the behaviour; with it, it also writes OUT/film/*.png with their times.
 """
+import itertools
 import json
 import math
 import os
@@ -24,6 +25,7 @@ RIG, OUT = Path(os.environ["RIG"]), Path(os.environ["OUT"])
 RUN = RIG / "run/speak"
 WAV = RIG / "state/speak/recordings/current.wav"
 FILM = "film" in sys.argv
+SLOW = float(os.environ.get("RIG_SLOW", 1))
 WIDTH, HEIGHT = map(int, os.environ["RIG_SIZE"].split("x"))
 SAID = ("See you at ten in front of the museum. I will bring the tickets and a map, and if it rains we start with the "
         "old town hall. After lunch we can walk along the river, there is a small cafe near the second bridge.")
@@ -66,7 +68,7 @@ def shot(name, area=None):
 
 
 def until(what, test, seconds=4):
-    end = time.monotonic() + seconds
+    end = time.monotonic() + seconds * SLOW
     while time.monotonic() < end:
         if value := test():
             print("ok  ", what, flush=True)
@@ -74,6 +76,10 @@ def until(what, test, seconds=4):
         time.sleep(0.05)
     shot("fail")
     raise SystemExit(f"FAIL {what}: {parts()}")
+
+
+def nap(seconds):
+    time.sleep(seconds * SLOW)
 
 
 def middle(box):
@@ -97,7 +103,7 @@ class Voice(threading.Thread):
                 size = 60 + 3800 * swing if self.loud else 0
                 file.write(struct.pack("<800h", *(int(random.gauss(0, size)) if size else 0 for _ in range(800))))
                 blocks += 1
-                time.sleep(max(0, start + blocks * 0.05 - time.monotonic()))
+                time.sleep(max(0, start + blocks * 0.05 * SLOW - time.monotonic()))
 
 
 class Camera(threading.Thread):
@@ -110,7 +116,7 @@ class Camera(threading.Thread):
         start = time.monotonic()
         while self.on:
             self.times.append(time.monotonic() - start)
-            shot(f"film/{self.folder.name}/{len(self.times):04}", [190, 90, 900, 620])
+            shot(f"film/{self.folder.name}/{len(self.times):05}", [200, 130, 640, 260])
         (self.folder / "times.json").write_text(json.dumps(self.times))
 
 
@@ -141,7 +147,7 @@ def message(text, milliseconds=3000):
 def stop(voice, text="✓ See you", wait=0.4):
     voice.on = False
     put("state", "transcribing")
-    time.sleep(wait)
+    nap(wait)
     message(text)
     put("state", "idle")
 
@@ -158,7 +164,7 @@ def long():
     time.sleep(0.5)
     shot("long")
     now = parts()
-    shown = now["speak-text"][4]
+    shown = now["words"]
     print("    ", len(text), "letters, in memory", len(shown), "height", now["speak-bubble"][3])
     assert "number 120 is here" in shown and len(shown) < 1200, len(shown)
     assert now["speak-bubble"][3] < 100, now
@@ -172,47 +178,78 @@ PLACE = {}
 LINE = "Subject: Saturday\\n\\n"
 
 
+def smooth(frames, what):
+    """No picture may turn away from the movement of the two before it by more than the springs do.
+
+    The largest change, 375 px in width, turns by 5.4 px per 60th of a second; a jump of 10 px by 10 or more."""
+    names, limits = ("x", "y", "width", "height", "opacity", "scale"), (3, 3, 8, 4, 90, 0.09)
+    frames = [f for i, f in enumerate(frames) if f[6] > 0 and (not i or f[0] > frames[i - 1][0])]
+    gaps = sorted((b[1] - a[1]) / SLOW for a, b in zip(frames, frames[1:]))
+    print(f"    {what}: {len(frames)} pictures, one every {gaps[len(gaps) // 2]:.1f} ms (95 %: {gaps[int(len(gaps) * .95)]:.1f})")
+    cost = sorted(f[8] for f in frames)
+    print(f"    own work per picture: {cost[len(cost) // 2]:.2f} ms, 99 %: {cost[int(len(cost) * .99)]:.2f}, most {cost[-1]:.2f}")
+    worst = [0] * 6
+    for a, b, c in zip(frames, frames[1:], frames[2:]):
+        first, second = b[0] - a[0], c[0] - b[0]
+        for i in range(6):
+            turn = abs((c[i + 2] - b[i + 2]) / second - (b[i + 2] - a[i + 2]) / first) * 16.7
+            worst[i] = max(worst[i], turn * min(1, 16.7 / ((first + second) / 2)))
+    print("    sharpest turn:", ", ".join(f"{n} {w:.2f}/{l}" for n, w, l in zip(names, worst, limits)))
+    for name, value, limit in zip(names, worst, limits):
+        assert value <= limit, f"{what}: {name} jumps ({value:.2f} > {limit})"
+
+
+def track(on):
+    return json.loads(rig("Track", "b", on)[0] or "[]")
+
+
 def live():
     window = editor(LINE)
     camera = Camera("live")
     camera.start()
-    time.sleep(0.5)
+    nap(0.5)
+    track(True)
     voice = press(True)
     until("the bubble opens", lambda: "speak-bubble" in parts())
-    time.sleep(0.9)
+    nap(0.9)
     box = parts()["speak-bubble"]
     shot("listening")
     print("    bubble at", [round(v) for v in box[:4]])
     words = SAID.split()
-    for count in range(1, len(words) + 1):
+    count = 0
+    # In the film like an engine: one to three words at once.
+    for size in itertools.cycle([1, 2, 1, 3, 2, 1, 2, 3, 1, 2] if FILM else [1]):
+        if count >= len(words):
+            break
+        count += size
         put("live.txt", " ".join(words[:count]))
-        time.sleep(0.24 if FILM else 0.08)
+        nap(0.22 * size if FILM else 0.08)
         if count in (6, 20):
             shot(f"live-{count}")
-    time.sleep(0.3)
+    nap(0.3)
     shot("live-full")
     now = parts()
-    print("    caption", now["speak-caption"][:4], "text", now["speak-text"][:4])
     assert now["focus"] == "Editor", now
-    assert now["speak-caption"][3] < now["speak-text"][3], "a long text rolls"
+    assert now["words"].endswith(words[-1]), now["words"]
     assert now["speak-bubble"][3] < 100, "at most three lines"
-    until("the pointer shows the buttons", lambda: rig("Move", "dd", *middle(parts()["speak-side"])) or True)
-    time.sleep(0.4)
+    until("the pointer shows the buttons", lambda: rig("Move", "dd", *middle(parts()["speak-bubble"])) or "speak-buttons" in parts())
+    nap(0.4)
     shot("live-hover")
     rig("Tap", "dd", *middle(parts()["Stop and paste"]))
     until("the check mark stops and pastes", lambda: "speak \n" in (RIG / "calls").read_text() if (RIG / "calls").exists() else False)
     assert parts()["focus"] == "Editor", "the text field must keep the keyboard"
     voice.on = False
     put("state", "transcribing")
-    time.sleep(0.35)
+    nap(0.35)
     shot("live-busy")
     message("✓ " + SAID[:80])
     put("state", "idle")
     rig("Type", "s", "See you at ten in front of the museum.")
-    time.sleep(0.25)
+    nap(0.25)
     shot("done")
     until("the bubble leaves", lambda: "speak-bubble" not in parts())
-    time.sleep(0.4)
+    smooth(track(False), "from the first word to the check mark")
+    nap(0.4)
     camera.on = False
     camera.join()
     window.terminate()
@@ -222,36 +259,38 @@ def muted():
     window = editor(LINE)
     camera = Camera("muted")
     camera.start()
-    time.sleep(0.4)
+    nap(0.4)
+    track(True)
     voice = press(False)
     voice.loud = False
-    time.sleep(2)
+    nap(2)
     put("silent", "muted\n@DEFAULT_SOURCE@")
     until("a muted microphone shows a button", lambda: "speak-button" in parts())
-    time.sleep(1.2)
+    nap(1.2)
     shot("muted")
     rig("Tap", "dd", *middle(parts()["speak-button"]))
     until("unmuting says so", lambda: "on" in parts().get("speak-note-text", [""] * 5)[4])
     voice.loud = True
-    time.sleep(0.5)
+    nap(0.5)
     (RUN / "silent").unlink()
-    until("the warning goes when it hears", lambda: "speak-note" not in parts())
-    time.sleep(3)
+    until("the warning goes when it hears", lambda: "speak-note-text" not in parts())
+    nap(3)
     shot("file")
     voice.on = False
     put("state", "transcribing")
-    time.sleep(1.2)
+    nap(1.2)
     shot("file-busy")
     message("✓ Hi")
     put("state", "idle")
-    time.sleep(1.2)
+    nap(1.2)
+    smooth(track(False), "warning, waveform and check mark")
     camera.on = False
     camera.join()
     voice = press(False)
-    time.sleep(0.5)
+    nap(0.5)
     rig("Move", "dd", 1200, 760)
     stop(voice, "Not transcribed, but your recording is saved. Open Speak to try again.")
-    time.sleep(0.5)
+    nap(0.5)
     shot("failed")
     rig("Tap", "dd", *middle(parts()["speak-button"]))
     until("Open Speak opens it", lambda: (RIG / "calls").exists() and "speak app" in (RIG / "calls").read_text())
@@ -264,23 +303,23 @@ def places():
     rig("Type", "s", "x")
     voice = press(True)
     put("live.txt", SAID[:90])
-    time.sleep(0.7)
+    nap(0.7)
     shot("above")
     box = parts()["speak-bubble"]
     print("    near the bottom:", [round(v) for v in box[:4]])
     stop(voice)
-    time.sleep(1.5)
+    nap(1.5)
     window.terminate()
     until("no window left", lambda: parts()["focus"] != "Editor")
     voice = press(True)
     put("live.txt", SAID[:90])
-    time.sleep(0.7)
+    nap(0.7)
     shot("no-cursor")
     box = parts()["speak-bubble"]
     assert abs(box[0] + box[2] / 2 - WIDTH / 2) < 3, box
     print("ok   without a text cursor it is at the bottom centre")
     stop(voice, "Dictation discarded.")
-    time.sleep(0.3)
+    nap(0.3)
 
 
 if __name__ == "__main__":
@@ -289,4 +328,4 @@ if __name__ == "__main__":
     todo = [a for a in sys.argv[1:] if a != "film"] or ["live", "muted", "places", "long"]
     for name in todo:
         globals()[name]()
-        time.sleep(0.5)
+        nap(0.5)

@@ -1,47 +1,36 @@
-/* shadcn/ui, zinc: flat surface, hairline border, one accent. The accent is Speak's Sky and Speak blue. */
-.speak-bubble { background-color: rgba(9, 9, 11, 0.97); border: 1px solid #27272a; border-radius: 12px; padding: 9px 10px 9px 13px; margin: 0; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); color: #fafafa; spacing: 8px; }
-.speak-bubble.speak-wide { width: 420px; }
-.speak-row { spacing: 11px; }
-.speak-wave { height: 22px; color: #95baff; }
-.speak-caption { -speak-cursor: #95baff; }
-.speak-text { font-size: 1em; line-height: 1.35; color: #fafafa; }
-.speak-hint { font-size: 1em; color: #a1a1aa; }
-.speak-side { min-width: 58px; min-height: 26px; }
-.speak-clock { font-size: 0.86em; font-feature-settings: "tnum"; color: #71717a; padding-right: 4px; }
+/* shadcn/ui, zinc: a calm surface, a hairline, one accent. The accent is Speak's Sky and Speak blue. */
+.speak-bubble { background-color: rgba(12, 12, 15, 0.96); border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32); color: #fafafa; }
+.speak-wave { -speak-voice: #95baff; -speak-warn: #fbbf24; -speak-ok: #4ade80; }
+.speak-text { font-size: 15px; font-weight: 500; color: #fafafa; }
+.speak-cursor { width: 2px; height: 18px; border-radius: 1px; background-color: #8fc2ff; }
+.speak-hint { font-size: 15px; font-weight: 500; color: #a1a1aa; }
+.speak-clock { font-size: 13px; font-weight: 500; font-feature-settings: "tnum"; color: #8b8b94; }
 .speak-buttons { spacing: 4px; }
-.speak-round { border-radius: 7px; padding: 5px; color: #a1a1aa; background-color: transparent; }
-.speak-round:hover { background-color: #27272a; color: #fafafa; }
-.speak-round:active { background-color: #3f3f46; }
+.speak-round { width: 28px; height: 28px; border-radius: 14px; padding: 0; color: #a1a1aa; background-color: transparent; transition-duration: 150ms; }
+.speak-round:hover { background-color: rgba(255, 255, 255, 0.12); color: #fafafa; }
+.speak-round:active { background-color: rgba(255, 255, 255, 0.2); }
 .speak-primary { background-color: #fafafa; color: #18181b; }
-.speak-primary:hover { background-color: #e4e4e7; color: #18181b; }
+.speak-primary:hover { background-color: #ffffff; color: #09090b; }
 .speak-primary:active { background-color: #d4d4d8; }
-.speak-icon { icon-size: 1em; }
+.speak-icon { icon-size: 14px; }
+.speak-note-icon { icon-size: 16px; color: #a1a1aa; }
+.speak-note-icon.speak-warn { color: #fbbf24; }
+.speak-note-text { font-size: 15px; font-weight: 500; color: #fafafa; }
+.speak-button { border-radius: 14px; padding: 5px 13px; font-size: 13px; font-weight: 600; background-color: #fafafa; color: #18181b; transition-duration: 150ms; }
+.speak-button:hover { background-color: #ffffff; }
+.speak-button:active { background-color: #d4d4d8; }
 
-.speak-note { spacing: 9px; min-height: 26px; }
-.speak-note-icon { icon-size: 1.1em; color: #a1a1aa; }
-.speak-note-text { font-size: 1em; color: #fafafa; }
-.speak-button { border-radius: 7px; padding: 4px 11px; font-size: 0.92em; font-weight: 600; background-color: #fafafa; color: #18181b; }
-.speak-button:hover { background-color: #e4e4e7; }
-
-.speak-busy .speak-text { color: #a1a1aa; }
-.speak-done .speak-note-icon { color: #4ade80; }
-.speak-warning { border-color: #a16207; }
-.speak-warning .speak-wave, .speak-warning .speak-note-icon { color: #fbbf24; }
-
-.speak-light { background-color: rgba(255, 255, 255, 0.98); border-color: #e4e4e7; color: #09090b; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16); }
-.speak-light .speak-wave { color: #285bd4; }
-.speak-light .speak-caption { -speak-cursor: #285bd4; }
+.speak-light { background-color: rgba(255, 255, 255, 0.98); border-color: rgba(9, 9, 11, 0.1); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16); color: #09090b; }
+.speak-light .speak-wave { -speak-voice: #285bd4; -speak-warn: #d97706; -speak-ok: #16a34a; }
 .speak-light .speak-text, .speak-light .speak-note-text { color: #09090b; }
+.speak-light .speak-cursor { background-color: #285bd4; }
 .speak-light .speak-hint, .speak-light .speak-clock, .speak-light .speak-note-icon { color: #71717a; }
+.speak-light .speak-note-icon.speak-warn { color: #d97706; }
 .speak-light .speak-round { color: #71717a; }
-.speak-light .speak-round:hover { background-color: #f4f4f5; color: #09090b; }
-.speak-light .speak-round:active { background-color: #e4e4e7; }
+.speak-light .speak-round:hover { background-color: rgba(9, 9, 11, 0.07); color: #09090b; }
+.speak-light .speak-round:active { background-color: rgba(9, 9, 11, 0.13); }
 .speak-light .speak-primary, .speak-light .speak-button { background-color: #18181b; color: #fafafa; }
 .speak-light .speak-primary:hover, .speak-light .speak-button:hover { background-color: #3f3f46; color: #fafafa; }
-.speak-light.speak-busy .speak-text { color: #71717a; }
-.speak-light.speak-done .speak-note-icon { color: #16a34a; }
-.speak-light.speak-warning { border-color: #f59e0b; }
-.speak-light.speak-warning .speak-wave, .speak-light.speak-warning .speak-note-icon { color: #b45309; }
 
 .speak-contrast { border: 2px solid #ffffff; }
 .speak-contrast.speak-light { border-color: #000000; }

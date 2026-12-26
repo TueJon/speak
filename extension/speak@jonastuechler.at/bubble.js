@@ -1,89 +1,144 @@
-// The bubble. Small and out of the way while all is well, with words and a button when something is wrong.
+// The bubble: one shape that turns into whatever the moment needs. It grows out of the text cursor, makes room
+// for words, opens for a warning, and closes to a check mark. Small and quiet while all is well.
+//
 // It never takes the keyboard: the app with the text cursor must keep it for the paste.
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import Graphene from 'gi://Graphene';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {Caption} from './caption.js';
+import {Caption, LINES, PITCH} from './caption.js';
+import {clamp, Clock, slowness, Spring} from './motion.js';
 import {Wave} from './wave.js';
 
-const {CENTER, START, END} = Clutter.ActorAlign;
-const OUT = Clutter.AnimationMode.EASE_OUT_CUBIC;
-const GAP = 8;             // between the text cursor and the bubble
-const ROOM = 150;          // the most height it needs
-const EDGE = 12;
-const MOVE = 160, SHOW = 140, HIDE = 180;
-const DONE = 650;          // the pasted text itself is the news, so the check mark goes quickly
+const GAP = 10;                 // between the text cursor and the bubble
+const EDGE = 12;                // to the edge of the screen
+const PAD = 15, TOP = 11;       // inside, left and right, above and below
+const ROW = 22;                 // one line; with TOP it makes a pill of 44
+const TEXT = 340;               // where live text breaks
+const NOTE = 290;               // where a message breaks
+const BUTTONS = 60;             // Discard and Stop
+const WIDEST = PAD + 23 + 13 + TEXT + BUTTONS + 10 + PAD;
+const HIGHEST = 2 * TOP + LINES * PITCH + 46;
+const DONE = 620;               // ms; the pasted text itself is the news
 
 const SILENT = {
     muted: ['Your microphone is muted', 'Unmute', 'unmute'],
     quiet: ['I can’t hear you', 'Sound settings', 'sound'],
 };
 
+/** A part of the bubble: it fades and glides to its place. */
+class Part {
+    constructor(actor, response = 0.3) {
+        this.actor = actor;
+        this.fits = false;
+        this.alpha = new Spring(0, response);
+        this.x = new Spring(0, 0.36);
+        this.y = new Spring(0, 0.36);
+        actor.opacity = 0;
+        actor.visible = false;
+    }
+
+    /** Show it there. A part that was not there yet appears in its place, slightly below. */
+    at(x, y, rise = 5) {
+        if (this.alpha.goal === 0 && this.alpha.value < 0.05) {
+            this.x.jump(x);
+            this.y.jump(y + rise);
+        }
+        this.x.goal = x;
+        this.y.goal = y;
+        this.alpha.goal = 1;
+        this.actor.visible = true;
+    }
+
+    gone() {
+        this.alpha.goal = 0;
+    }
+
+    jumpOut() {
+        this.alpha.jump(0);
+        this.step(0, 1, 0);
+    }
+
+    /** @param room  the inner width at this moment: a part shows once the shape is open for it */
+    step(seconds, unit, room) {
+        [this.alpha, this.x, this.y].forEach(spring => spring.step(seconds));
+        const alpha = clamp(this.alpha.value) * (this.fits ? clamp((room - this.x.value - this.actor.width / unit) / 12 + 1) : 1);
+        this.actor.visible = alpha > 0.01 || this.alpha.goal > 0;
+        this.actor.opacity = Math.round(255 * alpha);
+        this.actor.translation_x = this.x.value * unit;
+        this.actor.translation_y = this.y.value * unit;
+    }
+}
+
 function button(icon, name, action, ...classes) {
     const widget = new St.Button({
-        style_class: ['speak-round', ...classes].join(' '), accessible_name: name, y_align: CENTER,
+        style_class: ['speak-round', ...classes].join(' '), accessible_name: name,
         child: new St.Icon({icon_name: icon, style_class: 'speak-icon'}),
     });
     widget.connect('clicked', action);
     return widget;
 }
 
-function label(style_class) {
-    const widget = new St.Label({style_class, y_align: CENTER, x_expand: true});
-    widget.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR, ellipsize: Pango.EllipsizeMode.NONE});
-    return widget;
-}
-
 export class Bubble {
     /** @param actions  stop, discard, open, unmute, sound */
     constructor(actions) {
-        this._actions = actions;
+        this._unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        this._mode = 'none';     // record, work, done, message
         this._reason = '';
-        // Keeps its size, so that the bubble can grow up or down without a new place. Clicks go through it.
-        this._frame = new St.Widget({layout_manager: new Clutter.BinLayout(), reactive: false, visible: false});
-        this._box = new St.BoxLayout({
-            style_class: 'speak-bubble', orientation: Clutter.Orientation.VERTICAL, reactive: true, track_hover: true,
-            x_expand: true, y_expand: true, x_align: START, y_align: START, opacity: 0,
+        this._note = null;
+
+        this._box = new St.Widget({
+            style_class: 'speak-bubble', reactive: true, track_hover: true, visible: false, opacity: 0,
+            layout_manager: new Clutter.FixedLayout(),
         });
-        this._frame.add_child(this._box);
+        this._inside = new St.Widget({layout_manager: new Clutter.FixedLayout(), clip_to_allocation: true});
+        this._box.add_child(this._inside);
 
-        this._row = new St.BoxLayout({style_class: 'speak-row'});
         this._wave = new Wave();
-        this._caption = new Caption();
-        this._hint = new St.Label({style_class: 'speak-hint', y_align: CENTER, x_expand: true});
-        this._clock = new St.Label({style_class: 'speak-clock', x_align: END, x_expand: true, y_align: CENTER});
-        // The clock and the buttons share one place, so nothing moves when the pointer comes.
-        this._buttons = new St.BoxLayout({style_class: 'speak-buttons', x_align: END, x_expand: true, y_align: CENTER, opacity: 0});
-        this._buttons.add_child(button('window-close-symbolic', 'Discard', () => actions.discard()));
-        this._buttons.add_child(button('object-select-symbolic', 'Stop and paste', () => actions.stop(), 'speak-primary'));
-        this._side = new St.Widget({layout_manager: new Clutter.BinLayout(), style_class: 'speak-side', y_align: CENTER});
-        this._side.add_child(this._clock);
-        this._side.add_child(this._buttons);
-        [this._wave, this._caption, this._hint, this._side].forEach(part => this._row.add_child(part));
+        this._caption = new Caption(TEXT);
+        this._hintLabel = new St.Label({style_class: 'speak-hint'});
+        this._clockLabel = new St.Label({style_class: 'speak-clock', text: '0:00'});
+        const buttons = new St.BoxLayout({style_class: 'speak-buttons'});
+        buttons.add_child(button('window-close-symbolic', 'Discard', () => actions.discard()));
+        buttons.add_child(button('object-select-symbolic', 'Stop and paste', () => actions.stop(), 'speak-primary'));
 
-        this._note = new St.BoxLayout({style_class: 'speak-note', visible: false});
-        this._noteIcon = new St.Icon({style_class: 'speak-note-icon', y_align: CENTER});
-        this._noteText = label('speak-note-text');
-        this._noteButton = new St.Button({style_class: 'speak-button', y_align: CENTER});
+        this._noteIcon = new St.Icon({style_class: 'speak-note-icon'});
+        this._noteText = new St.Label({style_class: 'speak-note-text'});
+        this._noteText.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR, ellipsize: Pango.EllipsizeMode.NONE});
+        this._noteButton = new St.Button({style_class: 'speak-button'});
         this._noteButton.connect('clicked', () => {
-            const action = this._noteAction;
+            const {action} = this._note ?? {};
             if (action === 'unmute')
-                this._write('audio-input-microphone-symbolic', 'Microphone on, say it again', '', '', false);
+                this._write({icon: 'audio-input-microphone-symbolic', text: 'Microphone on, say it again'});
             else
                 this._dismiss();
             actions[action]?.();
         });
         this._noteClose = button('window-close-symbolic', 'Close', () => this._dismiss());
-        [this._noteIcon, this._noteText, this._noteButton, this._noteClose].forEach(part => this._note.add_child(part));
 
-        this._box.add_child(this._row);
-        this._box.add_child(this._note);
-        this._box.connect('notify::hover', () => this._hover());
-        Main.layoutManager.addTopChrome(this._frame, {affectsStruts: false, trackFullscreen: false});
+        this._parts = {
+            wave: new Part(this._wave), caption: new Part(this._caption, 0.2), hint: new Part(this._hintLabel, 0.17),
+            clock: new Part(this._clockLabel), buttons: new Part(buttons, 0.24), icon: new Part(this._noteIcon),
+            text: new Part(this._noteText), button: new Part(this._noteButton), close: new Part(this._noteClose),
+        };
+        ['buttons', 'button', 'close', 'clock'].forEach(name => { this._parts[name].fits = true; });
+        Object.values(this._parts).forEach(part => this._inside.add_child(part.actor));
+
+        this._show = new Spring(0, 0.38, 0.76);
+        this._width = new Spring(44, 0.42, 0.9, 0.07);
+        this._height = new Spring(44, 0.42, 0.9, 0.07);
+        this._left = new Spring(0, 0.45);   // the text cursor
+        this._top = new Spring(0, 0.45);
+        this._align = 0;
+        this._above = false;
+
+        this._box.connect('notify::hover', () => this._layout());
+        Main.uiGroup.add_child(this._box);
+        this._clock = new Clock(this._box, seconds => this._step(seconds));
 
         const settings = St.Settings.get();
         this._look = ['color-scheme', 'high-contrast'].map(name => settings.connect(`notify::${name}`, () => this._style()));
@@ -92,10 +147,10 @@ export class Bubble {
 
     destroy() {
         this._look.forEach(id => St.Settings.get().disconnect(id));
-        this._tick(false);
         this._expire(0);
-        this._frame.destroy();
-        this._frame = null;
+        this._clock.stop();
+        this._box.destroy();
+        this._box = null;
     }
 
     _style() {
@@ -105,43 +160,36 @@ export class Bubble {
         set('speak-contrast', settings.high_contrast);
     }
 
-    // What happens ------------------------------------------------------------
+    // What happens --------------------------------------------------------------
     start(live) {
         this._expire(0);
         this._live = live;
-        this._reason = this._dismissed = '';
-        this._heard = false;
-        this._note.hide();
-        this._row.show();
-        this._side.show();
-        this._caption.clear();
-        this._caption.hide();
-        this._wave.show();
-        this._wave.clear();
-        this._wave.setMode(live ? 'meter' : 'history');
-        this._hint.visible = live;
-        this._hint.text = 'Listening…';
-        // Beside a waveform the clock keeps to the right edge, whatever is written below.
-        this._side.x_expand = !live;
-        this._side.opacity = 255;
-        this._mood('');
-        this._size();
+        this._mode = 'record';
+        this._reason = '';
+        this._note = null;
         this._began = GLib.get_monotonic_time();
-        this._tick(true);
-        this._show();
+        this._unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        this._caption.clear();
+        this._wave.reset(!live);
+        this._hintLabel.text = 'Listening';
+        if (this._show.value < 0.05)
+            Object.values(this._parts).forEach(part => part.jumpOut());
+        this._layout();
+        this._measure = 2;
+        // It appears with its content, the whole fades in as one.
+        if (this._show.value < 0.05)
+            Object.values(this._parts).filter(part => part.alpha.goal).forEach(part => part.alpha.jump(1));
+        this._open();
     }
 
     level(value) {
         this._wave.level(value);
+        this._caption.level(value);
     }
 
     say(text) {
-        if (!text.trim())
-            return;
-        this._caption.show();
-        this._hint.hide();
-        this._size();
-        this._caption.say(text);
+        if (this._caption.say(text))
+            this._layout();
     }
 
     /** `reason`: muted, quiet or nothing. */
@@ -149,173 +197,254 @@ export class Bubble {
         if (reason === this._reason)
             return;
         this._reason = reason;
-        const [text, action, name] = SILENT[reason] ?? [];
-        if (text) {
-            this._write('microphone-disabled-symbolic', text, action, name, true);
-            this._mood('speak-warning');
-        } else {
-            this._note.hide();
-            this._mood('');
-        }
+        const [text, label, action] = SILENT[reason] ?? [];
+        this._wave.warning = Boolean(text);
+        if (text)
+            this._write({icon: 'microphone-disabled-symbolic', text, label, action, close: true, warn: true});
+        else
+            this._dismiss();
     }
 
-    busy() {
-        this._tick(false);
+    work() {
+        if (this._mode === 'work')
+            return;
+        this._mode = 'work';
         this._reason = '';
-        this._note.hide();
-        this._mood('speak-busy');
-        this._wave.setMode('busy');
-        this._caption.done();
-        // Text that is already there must not wrap anew, so the place of the clock stays.
-        this._side.opacity = 0;
-        this._side.visible = !this._caption.empty;
-        if (this._caption.empty) {
-            this._hint.text = 'Transcribing…';
-            this._hint.show();
-        }
+        this._note = null;
+        this._wave.work();
+        this._caption.work();
+        this._hintLabel.text = 'Transcribing';
+        this._layout();
     }
 
     /** `beside`: a recording goes on, so the message comes below it. */
     message(text, time, beside) {
-        const done = text.startsWith('✓');
-        if (!beside) {
-            this._tick(false);
-            this._row.hide();
-            this._box.remove_style_class_name('speak-wide');
-        }
-        if (done && !text.startsWith('✓ On the clipboard')) {
-            this._write('object-select-symbolic', 'Pasted', '', '', false);
-            time = DONE;
+        const pasted = text.startsWith('✓') && !text.startsWith('✓ On the clipboard');
+        if (pasted && !beside) {
+            this._mode = 'done';
+            this._note = null;
+            this._wave.check();
+            this._layout();
+            this._expire(DONE);
         } else {
             const problem = /not transcribed|failed|nothing heard|no audio|interrupted/i.test(text);
-            this._write(done ? 'edit-paste-symbolic' : text.startsWith('▶') ? 'media-playback-start-symbolic' : problem ? 'dialog-warning-symbolic' : 'dialog-information-symbolic',
-                text.replace(/^[✓▶] /, ''), /open speak/i.test(text) ? 'Open Speak' : '', 'open', time > 3000 || problem);
-            this._mood(problem ? 'speak-warning' : '');
-            if (problem)
-                time = Math.max(time, 6000);
+            const icon = text.startsWith('✓') ? 'edit-paste-symbolic' : text.startsWith('▶') ? 'media-playback-start-symbolic'
+                : problem ? 'dialog-warning-symbolic' : 'dialog-information-symbolic';
+            const open = /open speak/i.test(text);
+            if (!beside)
+                this._mode = 'message';
+            this._write({
+                icon, text: text.replace(/^[✓▶] /, ''), label: open ? 'Open Speak' : '', action: 'open',
+                close: time > 3000 || problem, warn: problem,
+            });
+            this._expire(problem ? Math.max(time, 6000) : time);
         }
-        if (done)
-            this._mood('speak-done');
-        this._expire(time);
-        this._show();
+        this._open();
     }
 
     /** Speak is idle. A message that is still up stays for its time. */
     finish() {
-        this._tick(false);
         if (!this._timeout)
-            this._hide();
+            this._close();
     }
 
-    // How it looks --------------------------------------------------------------
-    _mood(name) {
-        for (const other of ['speak-warning', 'speak-busy', 'speak-done'])
-            this._box.remove_style_class_name(other);
-        if (name)
-            this._box.add_style_class_name(name);
-    }
-
-    _write(icon, text, action, name, close) {
-        this._noteIcon.icon_name = icon;
-        this._noteText.text = text;
-        this._noteButton.label = action ?? '';
-        this._noteButton.visible = Boolean(action);
-        this._noteAction = name;
-        this._noteClose.visible = close;
-        this._note.show();
-        this._note.opacity = 0;
-        this._note.ease({opacity: 255, duration: SHOW, mode: OUT});
+    _write(note) {
+        const swap = this._note && this._parts.text.alpha.value > 0.05;
+        this._note = note;
+        this._noteIcon.icon_name = note.icon;
+        this._noteText.text = note.text;
+        this._noteButton.label = note.label ?? '';
+        this._noteIcon[note.warn ? 'add_style_class_name' : 'remove_style_class_name']('speak-warn');
+        if (swap) {
+            this._parts.text.alpha.value = this._parts.icon.alpha.value = 0;
+        }
+        this._measure = 2;
+        this._layout();
     }
 
     _dismiss() {
-        this._note.hide();
-        this._mood('');
-        if (!this._row.visible)
-            this._hide();
-    }
-
-    /** Live text needs a fixed width, or every word would move the bubble. */
-    _size() {
-        const wide = this._live && this._caption.visible;
-        if (wide)
-            this._box.add_style_class_name('speak-wide');
+        this._note = null;
+        if (this._mode === 'message')
+            this._close();
         else
-            this._box.remove_style_class_name('speak-wide');
-    }
-
-    _hover() {
-        const on = this._box.hover && this._row.visible;
-        this._buttons.ease({opacity: on ? 255 : 0, duration: 100, mode: OUT});
-        this._clock.ease({opacity: on ? 0 : 255, duration: 100, mode: OUT});
-    }
-
-    _tick(on) {
-        if (this._second)
-            GLib.source_remove(this._second);
-        const write = () => {
-            const seconds = Math.floor((GLib.get_monotonic_time() - this._began) / 1e6);
-            this._clock.text = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-            return GLib.SOURCE_CONTINUE;
-        };
-        this._second = on ? GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, write) : 0;
-        if (on)
-            write();
+            this._layout();
     }
 
     _expire(time) {
         if (this._timeout)
             GLib.source_remove(this._timeout);
-        this._timeout = time ? GLib.timeout_add(GLib.PRIORITY_DEFAULT, time, () => {
+        this._timeout = time ? GLib.timeout_add(GLib.PRIORITY_DEFAULT, time * slowness(), () => {
             this._timeout = 0;
-            if (this._row.visible)
-                this._dismiss();
-            else
-                this._hide();
+            this._mode === 'record' || this._mode === 'work' ? this._dismiss() : this._close();
             return GLib.SOURCE_REMOVE;
         }) : 0;
     }
 
-    _show() {
-        if (this._up)
-            return;
-        this._up = true;
-        this._frame.show();
-        this._box.remove_all_transitions();
-        this._box.translation_y = this._above ? 6 : -6;
-        this._box.ease({opacity: 255, translation_y: 0, duration: SHOW, mode: OUT});
+    _open() {
+        this._show.tune(0.38, 0.76);
+        this._show.goal = 1;
+        this._box.visible = true;
+        this._clock.wake();
     }
 
-    _hide() {
-        if (!this._up)
-            return;
-        this._up = false;
-        this._box.ease({opacity: 0, duration: HIDE, mode: OUT, onComplete: () => this._frame?.hide()});
+    _close() {
+        this._show.tune(0.3);
+        this._show.goal = 0;
+        this._clock.wake();
     }
 
-    // Where it is ----------------------------------------------------------------
+    // Where everything goes ---------------------------------------------------------
+    _size(actor, width = -1) {
+        actor.set_size(-1, -1);
+        const wide = Math.min(actor.get_preferred_width(-1)[1], width < 0 ? Infinity : width * this._unit);
+        return [Math.ceil(wide / this._unit), Math.ceil(actor.get_preferred_height(wide)[1] / this._unit)];
+    }
+
+    /** Sets the goals; the springs do the rest. */
+    _layout() {
+        const {wave, caption, hint, clock, buttons, icon, text, button: action, close} = this._parts;
+        let width = 0, bottom = TOP;
+        const row = this._mode === 'record' || this._mode === 'work' || this._mode === 'done';
+        if (row) {
+            const working = this._mode === 'record', done = this._mode === 'done';
+            const lines = done ? 1 : clamp(this._caption.lines, 1, LINES);
+            const height = lines * PITCH, middle = TOP + height / 2;
+            let x = PAD + this._wave.goal;
+            // The check mark closes to a circle.
+            wave.at(done ? 10.5 : PAD, middle - 12, 0);
+            const words = !this._caption.empty && !done;
+            const said = !words && !done && (this._live || !working);
+            if (words) {
+                caption.at(x + 13, TOP, 0);
+                // Room for the word that comes next, and never narrower than it was while listening.
+                x += 13 + (this._caption.lines > 1 ? TEXT : clamp(this._caption.end + 34, this._size(this._hintLabel)[0], TEXT));
+            } else {
+                caption.gone();
+            }
+            if (said) {
+                const [wide, tall] = this._size(this._hintLabel);
+                hint.at(x + 13, middle - tall / 2, 0);
+                x += 13 + wide;
+            } else {
+                hint.gone();
+            }
+            if (working && !this._live) {
+                const [wide, tall] = this._size(this._clockLabel);
+                clock.at(x + 14, middle - tall / 2, 0);
+                x += 14 + Math.max(wide, 28);
+            } else {
+                clock.gone();
+            }
+            if (working && this._box.hover) {
+                buttons.at(x + 10, middle - 14, 0);
+                x += 10 + BUTTONS - 6;
+            } else {
+                buttons.gone();
+            }
+            width = done ? 2 * TOP + ROW : x + PAD;
+            bottom += height;
+        } else {
+            [wave, caption, hint, clock, buttons].forEach(part => part.gone());
+        }
+        if (this._note) {
+            const [wide, tall] = this._size(this._noteText, NOTE);
+            const height = Math.max(tall, ROW), y = bottom + (row ? 12 : 0), middle = y + height / 2;
+            let x = PAD;
+            icon.at(x, middle - 8);
+            x += 16 + 11;
+            this._noteText.set_width(wide * this._unit);
+            text.at(x, middle - tall / 2);
+            x += wide;
+            if (this._note.label) {
+                const [w, h] = this._size(this._noteButton);
+                action.at(x + 16, middle - h / 2);
+                x += 16 + w;
+            } else {
+                action.gone();
+            }
+            if (this._note.close) {
+                close.at(x + 6, middle - 14);
+                x += 6 + 28 - 8;
+            } else {
+                close.gone();
+            }
+            width = Math.max(width, x + PAD);
+            bottom = y + height;
+        } else {
+            [icon, text, action, close].forEach(part => part.gone());
+        }
+        // For the next word it opens quickly, into another shape it moves with more weight.
+        const change = Math.abs(width - this._width.value);
+        this._width.tune(change < 110 ? 0.3 : 0.42, 0.9, change < 110 ? 0.03 : 0.07);
+        this._width.goal = Math.ceil(width);
+        this._height.goal = Math.ceil(bottom + TOP);
+        if (this._show.value < 0.05 && this._show.goal === 0) {
+            this._width.jump(this._width.goal);
+            this._height.jump(this._height.goal);
+        }
+        this._clock?.wake();
+    }
+
     /** Below the text cursor, above it if there is no room, or at the bottom of the screen without one. */
     place(caret, area, fresh) {
-        const unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const room = ROOM * unit, gap = GAP * unit, edge = EDGE * unit;
-        const width = Math.min(460 * unit, area.width - 2 * edge);
+        // From the stop press on it stays: the paste moves the text cursor, and nobody wants to look after it.
+        if (!fresh && (this._mode === 'work' || this._mode === 'done'))
+            return;
+        const unit = this._unit;
         let x, y;
         if (caret) {
-            this._above = caret.y + caret.height + gap + room > area.y + area.height;
-            x = Math.max(area.x + edge, Math.min(caret.x - 14 * unit, area.x + area.width - width - edge));
-            y = this._above ? caret.y - gap - room : caret.y + caret.height + gap;
+            this._above = caret.y + caret.height + (GAP + HIGHEST) * unit > area.y + area.height;
+            this._align = 0;
+            x = clamp(caret.x - 18 * unit, area.x + EDGE * unit, Math.max(area.x + EDGE * unit, area.x + area.width - (WIDEST + EDGE) * unit));
+            y = this._above ? caret.y - GAP * unit : caret.y + caret.height + GAP * unit;
         } else {
             this._above = true;
-            x = area.x + (area.width - width) / 2;
-            y = area.y + area.height - room - 40 * unit;
+            this._align = 0.5;
+            x = area.x + area.width / 2;
+            y = area.y + area.height - 48 * unit;
         }
-        this._box.y_align = this._above ? END : START;
-        this._box.x_align = caret ? START : CENTER;
-        this._frame.set_size(width, room);
-        this._frame.remove_all_transitions();
-        [x, y] = [Math.round(x), Math.round(y)];
-        if (fresh || !this._up)
-            this._frame.set_position(x, y);
-        else
-            this._frame.ease({x, y, duration: MOVE, mode: OUT});
+        const pivot = caret ? clamp((caret.x - x) / (120 * unit), 0, 0.5) : 0.5;
+        this._box.pivot_point = new Graphene.Point({x: pivot, y: this._above ? 1 : 0});
+        [this._left, this._top].forEach((spring, i) => {
+            const goal = Math.round([x, y][i]);
+            if (fresh || this._show.value < 0.05)
+                spring.jump(goal);
+            else
+                spring.goal = goal;
+        });
+        this._clock.wake();
+    }
+
+    // Every picture -------------------------------------------------------------------
+    _step(seconds) {
+        const unit = this._unit;
+        this._box.moved = (this._box.moved ?? 0) + seconds;     // read by tests/rig@speak
+        [this._show, this._width, this._height, this._left, this._top].forEach(spring => spring.step(seconds));
+        if (this._show.goal === 0 && this._show.value < 0.01) {
+            this._show.jump(0);
+            this._mode = 'none';
+            this._box.visible = false;
+            return false;
+        }
+        if (this._mode === 'record') {
+            const time = Math.floor((GLib.get_monotonic_time() - this._began) / 1e6 / slowness());
+            const text = `${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')}`;
+            if (this._clockLabel.text !== text)
+                this._clockLabel.text = text;
+        }
+        // A text knows its real size only once it has been drawn.
+        if (this._measure > 0 && this._measure-- > 0)
+            this._layout();
+        const width = this._width.value * unit, height = this._height.value * unit;
+        this._box.set_size(width, height);
+        this._inside.set_size(width, height);
+        this._box.set_position(this._left.value - this._align * width, this._top.value - (this._above ? height : 0));
+        const show = this._show.value;
+        this._box.opacity = Math.round(255 * clamp(show * 1.5));
+        this._box.set_scale(0.7 + 0.3 * show, 0.7 + 0.3 * show);
+        this._wave.step(seconds);
+        this._caption.step(seconds, this._width.value - this._parts.caption.x.value - 6);
+        Object.values(this._parts).forEach(part => part.step(seconds, unit, this._width.value - 7));
+        return true;
     }
 }
