@@ -11,6 +11,7 @@ transcribe.py    cloud engines, local model server, history, usage, comparison
 listen.py        the warning while a recording hears nothing
 confirm.py       the question before a long recording is transcribed
 commands.py      voice commands: finds the phrase, runs the script; also `speak command`
+pasted.py        notices whether the text on the clipboard has been pasted
 spacing.py       the space between the text at the cursor and the dictation
 live.py          streaming engines (Soniox, OpenAI Realtime) for live mode
 ```
@@ -35,7 +36,7 @@ State lives in `$XDG_RUNTIME_DIR/speak/` (tmpfs), recordings in `~/.local/state/
 - **Lock fd is closed (`9>&-`) on every backgrounded child.** bash fds
   from `exec N>` are inherited and are *not* close-on-exec, so `ffmpeg`/
   `wl-copy`/`paplay` would otherwise keep the `flock` held and wedge
-  every later press as “busy”.
+  every later press as “busy”. The same goes for a job's own lock on fd 8.
 - **No `setsid` for the recorder.** Under job control `setsid` may fork,
   making `$!` the wrong PID so the recorder can never be stopped. A
   GNOME-spawned script has no controlling tty, so a plain `&` already
@@ -50,8 +51,9 @@ State lives in `$XDG_RUNTIME_DIR/speak/` (tmpfs), recordings in `~/.local/state/
   exits without waiting for a polite WebSocket close, which alone took 1.5 s.
 - **The recording outlives every failure.** ffmpeg writes `recordings/current.wav` on disk. `bin/speak` deletes it only
   after a text or a discard; otherwise it renames it to `<start time>.wav` with the reason in a `.txt` next to it. The
-  rename is plain shell, so it works even if Python or the venv is broken. A `current.wav` without a running recorder
-  comes from a crash and is kept the same way (`speak recover`, run by the icon, the window and the next recording).
+  rename is plain shell, so it works even if Python or the venv is broken. A `current.wav` without a running recorder, or a
+  `current-<job>.wav` without its job, comes from a crash and is kept the same way (`speak recover`, run by the icon, the
+  window and the next recording).
 - **The text is handed over before the history is written**, so a full disk cannot turn a finished text into a failure.
 - **`spacing.py` starts at the stop press and runs next to the transcription.** Loading AT-SPI and finding the focused text
   takes a few hundred milliseconds; the last look before the paste then takes under 0.1 s. AT-SPI calls stay in its main
@@ -61,10 +63,17 @@ State lives in `$XDG_RUNTIME_DIR/speak/` (tmpfs), recordings in `~/.local/state/
   `commands.py` before that point pastes the text as usual.
 - **GNOME Terminal gets its tab over D-Bus**, because `gnome-terminal --tab` opens a window when called from outside. The
   focused window's number comes from the order of its windows in AT-SPI; if the counts differ, a window opens instead.
-- **A long recording is confirmed while the stop press holds the lock**, so the text still lands at the cursor: the dialog
-  closes, the focus returns, then the paste follows. A dialog that dies counts as "keep for later".
-- **A discard press during the transcription does not wait for the lock.** The stop
-  press holds it until the paste, so the discard press marks the run as cancelled and
+- **Each stop press is a job of its own.** `state.lock` (fd 9) covers only starting and stopping the recorder. The clip then
+  moves to `current-<job>.wav`, and its job holds the lock in `jobs/<job>/` (fd 8) until its text is pasted; the kernel frees it
+  if the job dies. Before the paste a job waits for the locks of all earlier ones. If its text is ready by then, the folder
+  `ready` says so and the earlier job leaves its text there instead of pasting it. Closing that folder is a rename, so a text
+  is either handed over or pasted, never both. A voice command never takes part: it runs in its turn.
+- **`pasted.py` tells whether a text was pasted.** Wayland has no such event, but wl-copy reads its buffer file for every
+  paste, which changes the file's access time. GNOME and clipboard histories read once, within 0.1 s after the copy; the
+  watch starts after that. If it cannot watch, the text counts as pasted: a paragraph less is better than a text twice.
+- **A long recording is confirmed while the stop press runs**, so the text still lands at the cursor: the dialog
+  closes, the focus returns, then the paste follows. Later clips do not wait for the answer. A dialog that dies counts as "keep for later".
+- **A discard press during the transcription** marks the newest job as cancelled and
   sends SIGTERM to `transcribe.py`; the stop press checks that mark before the upload and
   before the paste.
 - **Indicator is a separate polling daemon, not driven by the wrapper.**

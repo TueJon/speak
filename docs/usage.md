@@ -35,6 +35,19 @@ to a file first, so a failed stream costs nothing but time: the file is then tra
 the usual way. Live engines do not see the whole clip at once and may punctuate a little
 differently; the Compare page and the history show which engine wrote what.
 
+### Dictate again while the last clip is transcribed
+
+Press the shortcut again right after you stopped: the next recording starts while the last clip is still transcribed, as
+often as you like. The texts arrive in the order you spoke them.
+
+- **The last text has not been pasted yet** (it is still on its way, no text field had the focus, or "Paste automatically"
+  is off): the new one is added to it as a new paragraph, and one paste brings both.
+- **It has been pasted**, by Speak or by you: the new one is pasted on its own and is a clipboard entry of its own.
+
+An unpasted text waits for one minute after your last dictation; copying something else ends that, too. Speak sees a paste
+on Wayland with wl-clipboard; on X11 a text on the clipboard counts as pasted. *Discard* drops the running recording first,
+then the newest clip on its way.
+
 ### When a transcription fails
 
 Speak tries the chosen engine, then every other cloud engine with a key, then the local model
