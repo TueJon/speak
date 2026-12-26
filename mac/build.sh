@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 app=build/Speak.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.4" Sources/*.swift -o "$app/Contents/MacOS/Speak"
+swiftc -O -module-name Speak -swift-version 5 -target "$(uname -m)-apple-macos14.4" Sources/*.swift -o "$app/Contents/MacOS/Speak"
 cp ../transcribe.py "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

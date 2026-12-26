@@ -93,7 +93,9 @@ enum Devices {
 /// An app that has a microphone open right now.
 struct Listener: Equatable {
     let name: String
-    /// It listens to the call microphone only, so Speak can silence it.
+    /// It listens to the call microphone, so the bridge has to run.
+    let onCallMic: Bool
+    /// It listens to nothing else, so Speak can silence it. A browser can have both open in two tabs.
     let mutable: Bool
 
     static func all(callMic: AudioObjectID?) -> [Listener] {
@@ -105,7 +107,8 @@ struct Listener: Equatable {
             let devices = CA.ids(process, kAudioProcessPropertyDevices, CA.input)
             guard !devices.isEmpty else { continue }
             let bundle = CA.string(process, kAudioProcessPropertyBundleID) ?? ""
-            let one = Listener(name: name(pid: pid_t(pid), bundle: bundle), mutable: devices.allSatisfy { $0 == callMic })
+            let one = Listener(name: name(pid: pid_t(pid), bundle: bundle),
+                               onCallMic: devices.contains { $0 == callMic }, mutable: devices.allSatisfy { $0 == callMic })
             if !found.contains(one) { found.append(one) }
         }
         return found

@@ -1,5 +1,5 @@
+import AppKit
 import CoreAudio
-import Foundation
 
 /// Opens and closes the way from the real microphone to the call microphone. Shared with the audio thread,
 /// which must not lock or allocate, so it is plain memory that lives as long as the app.
@@ -7,9 +7,28 @@ final class Gate {
     /// 1: calls hear you, 0: calls hear silence.
     let target = UnsafeMutablePointer<Float>.allocate(capacity: 1)
     init() { target.initialize(to: 1) }
+    deinit { target.deallocate() }
     var closed: Bool {
         get { target.pointee == 0 }
         set { target.pointee = newValue ? 0 : 1 }
+    }
+}
+
+/// What the audio callback changes. The callback holds it, so it stays valid for one that still runs while the
+/// bridge goes away.
+private final class Memory {
+    let gain = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    let phase = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    let ticks = UnsafeMutablePointer<UInt64>.allocate(capacity: 1)
+    init() {
+        gain.initialize(to: 0)
+        phase.initialize(to: 0)
+        ticks.initialize(to: 0)
+    }
+    deinit {
+        gain.deallocate()
+        phase.deallocate()
+        ticks.deallocate()
     }
 }
 
@@ -18,13 +37,12 @@ final class Gate {
 final class Bridge {
     private var aggregate = AudioObjectID(kAudioObjectUnknown)
     private var proc: AudioDeviceIOProcID?
-    private let memory: UnsafeMutablePointer<Float>       // [0] current gain, [1] phase of the test tone
-    private let ticks: UnsafeMutablePointer<UInt64>
+    private let memory = Memory()
     let mic: Microphone
     private let rate: Double
 
     /// Callbacks so far; stands still if the device died.
-    var callbacks: UInt64 { ticks.pointee }
+    var callbacks: UInt64 { memory.ticks.pointee }
 
     /// True while the microphone still has the rate the bridge was built for (AirPods change it mid-call).
     var upToDate: Bool { CA.sampleRate(mic.id) == rate }
@@ -33,10 +51,6 @@ final class Bridge {
     init(mic: Microphone, to outputUID: String, gate: Gate, tone: Bool = false) throws {
         self.mic = mic
         rate = CA.sampleRate(mic.id)
-        memory = .allocate(capacity: 2)
-        memory.initialize(repeating: 0, count: 2)
-        ticks = .allocate(capacity: 1)
-        ticks.initialize(to: 0)
 
         let description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Speak bridge",
@@ -57,15 +71,15 @@ final class Bridge {
             throw AudioError(message: "The bridge has no output")
         }
 
-        let memory = self.memory, ticks = self.ticks, target = gate.target
-        memory[0] = target.pointee
+        let memory = self.memory
+        memory.gain.pointee = gate.target.pointee
         let step = Float(1 / (0.005 * max(rate, 8000)))  // 5 ms fade, no click
         let toneStep = Float(2 * Double.pi * 440 / max(rate, 8000))
         let status = AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, nil) { _, input, _, output, _ in
             let sources = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             let sinks = UnsafeMutableAudioBufferListPointer(output)
             for sink in sinks { if let data = sink.mData { memset(data, 0, Int(sink.mDataByteSize)) } }
-            ticks.pointee &+= 1
+            memory.ticks.pointee &+= 1
             guard sources.count >= micInputs, micInputs > 0, sinks.count > micOutputs,
                   let from = sources[0].mData?.assumingMemoryBound(to: Float.self) else { return }
             let width = Int(max(1, sources[0].mNumberChannels))
@@ -74,8 +88,8 @@ final class Bridge {
             for index in micOutputs..<sinks.count {
                 frames = min(frames, Int(sinks[index].mDataByteSize) / 4 / Int(max(1, sinks[index].mNumberChannels)))
             }
-            let wanted = target.pointee
-            var gain = memory[0], phase = memory[1]
+            let wanted = gate.target.pointee
+            var gain = memory.gain.pointee, phase = memory.phase.pointee
             for frame in 0..<frames {
                 if gain < wanted { gain = min(wanted, gain + step) } else if gain > wanted { gain = max(wanted, gain - step) }
                 var sample: Float = 0
@@ -94,8 +108,8 @@ final class Bridge {
                     for channel in 0..<channels { to[frame * channels + channel] = sample }
                 }
             }
-            memory[0] = gain
-            memory[1] = phase
+            memory.gain.pointee = gain
+            memory.phase.pointee = phase
         }
         try check(status, "attach to the bridge")
         try check(AudioDeviceStart(aggregate, proc), "start the bridge")
@@ -107,9 +121,6 @@ final class Bridge {
             AudioDeviceDestroyIOProcID(aggregate, proc)
         }
         if aggregate != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregate) }
-        // The callback has ended once the IOProc is destroyed.
-        memory.deallocate()
-        ticks.deallocate()
     }
 }
 
@@ -132,8 +143,7 @@ final class CallMic {
     private var lastCallbacks: UInt64 = 0
     private var stalled = 0
 
-    /// Called on the main thread when something changes.
-    var changed: (() -> Void)?
+    // For the main thread.
     private(set) var installed = false
     private(set) var listeners: [Listener] = []
     private(set) var problem: String?
@@ -155,7 +165,7 @@ final class CallMic {
         let device = Devices.callMic()
         let current = Listener.all(callMic: device)
         var trouble: String?
-        if device != nil, current.contains(where: \.mutable) {
+        if device != nil, current.contains(where: \.onCallMic) {
             let mic = Devices.microphone()
             if let running = bridge {
                 stalled = running.callbacks == lastCallbacks ? stalled + 1 : 0
@@ -174,11 +184,9 @@ final class CallMic {
             bridge = nil
         }
         DispatchQueue.main.async { [self] in
-            guard installed != (device != nil) || listeners != current || problem != trouble else { return }
             installed = device != nil
             listeners = current
             problem = trouble
-            changed?()
         }
     }
 }
@@ -187,6 +195,14 @@ final class CallMic {
 enum SelfTest {
     static func run() throws -> String {
         guard let device = Devices.callMic() else { throw AudioError(message: "BlackHole 2ch is not installed") }
+        // A second bridge would play into the same call microphone, and a call would hear the tone.
+        guard !Listener.all(callMic: device).contains(where: \.onCallMic) else {
+            throw AudioError(message: "An app is using the call microphone. End the call first.")
+        }
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "at.jonastuechler.Speak")
+            .contains(where: { $0.processIdentifier != getpid() }) else {
+            throw AudioError(message: "Speak is running. Use “Test call muting” in its menu.")
+        }
         guard let mic = Devices.microphone() else { throw AudioError(message: "No microphone found") }
         let gate = Gate()
         let peak = UnsafeMutablePointer<Float>.allocate(capacity: 1)

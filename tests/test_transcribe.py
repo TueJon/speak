@@ -3,8 +3,12 @@ from email import policy
 from email.parser import BytesParser
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 import wave
@@ -247,7 +251,7 @@ class CloudTranscriptionTests(unittest.TestCase):
     def test_a_mac_transcribes_a_file_with_whisper_cpp(self):
         with TemporaryDirectory() as directory, patch.object(transcribe, "MACOS", True), \
                 patch.object(transcribe, "whisper_cli", return_value="/bin/whisper-cli"), \
-                patch.object(transcribe, "ensure_local_model", return_value=Path("model.bin")), \
+                patch.object(transcribe, "ensure_whisper_model", return_value=Path("model.bin")), \
                 patch.object(transcribe, "read_vocabulary", return_value=["ARCHOS"]), \
                 patch.object(transcribe.subprocess, "run") as run:
             run.return_value.returncode = 0
@@ -259,6 +263,42 @@ class CloudTranscriptionTests(unittest.TestCase):
             self.assertTrue(command[command.index("-f") + 1].endswith(".wav"))
             self.assertEqual(command[command.index("-l") + 1], "de")
             self.assertEqual(command[command.index("--prompt") + 1], "ARCHOS")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS only")
+    def test_discard_on_a_mac_stops_whisper_and_deletes_the_temporary_recording(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = root / ".local/share/speak/models" / transcribe.WHISPER_MODEL
+            model.parent.mkdir(parents=True)
+            model.touch()
+            (root / "tmp").mkdir()
+            program = root / "whisper-cli"
+            program.write_text(f"#!/bin/sh\necho $$ > '{root}/pid'\nexec sleep 30\n")
+            program.chmod(0o755)
+            write_wav(root / "recording.wav")
+            env = {"HOME": directory, "TMPDIR": str(root / "tmp"), "PATH": f"{directory}:/usr/bin:/bin"}
+            running = subprocess.Popen([sys.executable, transcribe.__file__, str(root / "recording.wav")], env=env)
+            deadline = time.monotonic() + 10
+            while not ((root / "pid").exists() and (root / "pid").read_text().strip()) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(list((root / "tmp").glob("*.wav"))), 1)
+            running.terminate()
+            self.assertEqual(running.wait(timeout=5), 143)
+            self.assertEqual(list((root / "tmp").glob("*.wav")), [])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((root / "pid").read_text()), 0)
+
+    def test_a_damaged_whisper_model_is_never_used(self):
+        with TemporaryDirectory() as directory, patch("sys.stderr", new_callable=io.StringIO), \
+                patch.object(transcribe, "whisper_model_path", return_value=Path(directory) / "m.bin"), \
+                patch.object(transcribe, "WHISPER_MODEL_BYTES", 4), patch.object(transcribe.subprocess, "run") as run:
+            partial = Path(directory) / "m.part"
+            run.side_effect = lambda *_, **__: partial.write_bytes(b"too long")
+            with self.assertRaisesRegex(ValueError, "damaged"):
+                transcribe.ensure_whisper_model()
+            self.assertEqual((partial.exists(), (Path(directory) / "m.bin").exists()), (False, False))
+            run.side_effect = lambda *_, **__: partial.write_bytes(b"good")
+            self.assertEqual(transcribe.ensure_whisper_model().read_bytes(), b"good")
 
     def test_the_local_model_is_tried_again_on_the_cpu(self):
         with TemporaryDirectory() as directory, patch.object(transcribe, "MACOS", False), \

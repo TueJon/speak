@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 /// Puts the text at the cursor: clipboard, then Cmd+V.
 enum Paste {
@@ -23,12 +24,32 @@ enum Paste {
         copy(Config.isOn("spacing") ? join(around?.before ?? "", text, around?.after ?? "") : text)
         last = (app, Date())
         let source = CGEventSource(stateID: .privateState)
+        let key = keyForV()
         for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: down)  // V
+            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
             event?.flags = .maskCommand
             event?.post(tap: .cghidEventTap)
         }
         return true
+    }
+
+    /// The key that types "v" while Cmd is held: key codes are positions, and V is elsewhere on Dvorak.
+    private static func keyForV() -> CGKeyCode {
+        let usual = CGKeyCode(kVK_ANSI_V)
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return usual }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { bytes in
+            guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return usual }
+            func types(_ code: CGKeyCode) -> Bool {
+                var dead: UInt32 = 0, length = 0
+                var characters = [UniChar](repeating: 0, count: 4)
+                let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), UInt32(cmdKey >> 8), UInt32(LMGetKbdType()),
+                                            OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, 4, &length, &characters)
+                return status == noErr && String(utf16CodeUnits: characters, count: length).lowercased() == "v"
+            }
+            return types(usual) ? usual : (0..<CGKeyCode(50)).first(where: types) ?? usual
+        }
     }
 
     /// The rules of spacing.py.

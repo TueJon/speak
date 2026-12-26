@@ -20,6 +20,8 @@ brew install --cask blackhole-2ch        # the call microphone; restart the Mac 
 mac/build.sh --install                   # needs Xcode or its command line tools
 ```
 
+The first dictation downloads the speech model (1.6 GB, once), unless another whisper.cpp tool already has it.
+
 Allow the microphone, notifications and Accessibility (for the paste) when macOS asks. Then choose **BlackHole 2ch**
 as the microphone in Discord, Zoom, Teams, Meet … and run **Test call muting** in Speak's menu.
 

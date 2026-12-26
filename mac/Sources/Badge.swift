@@ -25,8 +25,7 @@ final class Badge {
     }
 
     /// `note` is asked every half second, so it follows a call that starts or ends meanwhile.
-    func record(note: @escaping () -> String) {
-        let began = Date()
+    func record(since began: Date, note: @escaping () -> String) {
         let update = { [weak self] in
             let seconds = Int(Date().timeIntervalSince(began)), extra = note()
             self?.draw("Recording \(seconds / 60):" + String(format: "%02d", seconds % 60) + (extra.isEmpty ? "" : "  ·  \(extra)"),

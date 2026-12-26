@@ -27,9 +27,11 @@ enum Paths {
 
 /// config.json: strings only, mode 0600, as transcribe.py wants it.
 enum Config {
+    /// nil if there is a file that cannot be read.
     static func all() -> [String: String]? {
-        guard let data = try? Data(contentsOf: Paths.config) else { return [:] }
-        return try? JSONDecoder().decode([String: String].self, from: data)
+        do {
+            return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: Paths.config))
+        } catch CocoaError.fileReadNoSuchFile { return [:] } catch { return nil }
     }
 
     static func string(_ name: String) -> String? {
@@ -39,17 +41,17 @@ enum Config {
 
     static func isOn(_ name: String) -> Bool { string(name) != "off" }
 
-    static func set(_ name: String, _ value: String?) {
-        guard var config = all() else { return }  // never overwrite a file we cannot read
+    static func set(_ name: String, _ value: String?) -> Bool {
+        guard var config = all() else { return false }  // never overwrite a file we cannot read
         config[name] = value
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? encoder.encode(config) else { return }
+        guard let data = try? encoder.encode(config) else { return false }
         let staging = Paths.config.appendingPathExtension("tmp")
         try? FileManager.default.removeItem(at: staging)
         guard FileManager.default.createFile(atPath: staging.path, contents: data,
-                                             attributes: [.posixPermissions: 0o600]) else { return }
-        rename(staging.path, Paths.config.path)
+                                             attributes: [.posixPermissions: 0o600]) else { return false }
+        return rename(staging.path, Paths.config.path) == 0
     }
 }
 
@@ -62,7 +64,6 @@ enum Clips {
         try? format.string(from: Date()).write(to: Paths.runtime.appending(path: "clip"), atomically: true, encoding: .utf8)
     }
 
-    @discardableResult
     static func keep(reason: String?) -> Bool {
         var name = (try? String(contentsOf: Paths.runtime.appending(path: "clip"), encoding: .utf8)) ?? ""
         let url = { Paths.recordings.appending(path: "\(name).wav") }
@@ -86,9 +87,19 @@ enum Clips {
         return keep(reason: "Interrupted before it was transcribed")
     }
 
-    static func failed() -> Int {
+    /// The names of the recordings that were not transcribed yet, oldest first.
+    static func failed() -> [String] {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: Paths.recordings.path)) ?? []
-        return files.filter { $0.hasSuffix(".txt") && files.contains($0.dropLast(4) + ".wav") }.count
+        return files.filter { $0.hasSuffix(".txt") }.map { String($0.dropLast(4)) }
+            .filter { files.contains($0 + ".wav") }.sorted()
+    }
+
+    /// E.g. "26 Dec 2026 at 15:20, 12 min".
+    static func label(_ clip: String) -> String {
+        let url = Paths.recordings.appending(path: "\(clip).wav")
+        let date = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date()
+        let seconds = Int(Recorder.seconds(url))
+        return date.formatted(date: .abbreviated, time: .shortened) + ", " + (seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min")
     }
 
     static func history(_ count: Int) -> [String] {
@@ -96,6 +107,16 @@ enum Clips {
         guard let text = try? String(contentsOf: Paths.history, encoding: .utf8) else { return [] }
         return text.split(separator: "\n").suffix(count).reversed().compactMap {
             try? JSONDecoder().decode(Entry.self, from: Data($0.utf8)).text
+        }
+    }
+}
+
+/// The local model, in the two places where transcribe.py looks for it.
+enum Model {
+    static var missing: Bool {
+        guard Config.string("backend") ?? "local" == "local" else { return false }
+        return ![".local/share/speak/models", ".cache/whisper.cpp/models"].contains {
+            FileManager.default.fileExists(atPath: Paths.home.appending(path: "\($0)/ggml-large-v3-turbo.bin").path)
         }
     }
 }

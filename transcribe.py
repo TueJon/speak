@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -51,6 +52,7 @@ LOCAL_MODEL_BYTES = 2_352_361_856
 # On a Mac the local engine is whisper.cpp (Homebrew: whisper-cpp), see mac/README.md.
 MACOS = sys.platform == "darwin"
 WHISPER_MODEL = "ggml-large-v3-turbo.bin"
+WHISPER_MODEL_BYTES = 1_624_555_275
 WHISPER_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + WHISPER_MODEL
 LOCAL_IDLE_SECONDS = 600  # the model server then exits and frees the GPU memory
 BYTES_PER_SECOND = 32_000  # what the recorder writes
@@ -221,7 +223,7 @@ def whisper_transcribe(audio, lang):
     program = whisper_cli()
     if not program:
         raise ValueError("Local transcription needs whisper.cpp: brew install whisper-cpp")
-    model = ensure_local_model()
+    model = ensure_whisper_model()
     # A file, not a pipe: whisper-cli prints no text when it reads from stdin. Mode 0600, deleted on close.
     with NamedTemporaryFile(suffix=".wav") as clip:
         clip.write(wav_bytes(Path(audio)))
@@ -239,6 +241,33 @@ def whisper_transcribe(audio, lang):
         raise ValueError(f"Local transcription failed: {lines[-1] if lines else f'status {done.returncode}'}")
     text = " ".join(done.stdout.decode("utf-8", "replace").split())
     return text if any(c.isalnum() for c in text) else ""  # noise comes back as "."
+
+
+def ensure_whisper_model():
+    """Download the model once. Only one process at a time writes the file, and only a complete one is used."""
+    path = whisper_model_path()
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(".part")
+    with open(path.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.exists():
+            return path
+        if not partial.exists() or partial.stat().st_size != WHISPER_MODEL_BYTES:
+            print(f"Downloading {WHISPER_MODEL} (1.6 GB, once)", file=sys.stderr)
+            try:
+                subprocess.run(["curl", "-fL", "--retry", "5", "--retry-all-errors", "-C", "-", "-sS",
+                                "-o", str(partial), WHISPER_MODEL_URL], check=True)
+            except subprocess.CalledProcessError as exc:
+                if partial.exists() and partial.stat().st_size > WHISPER_MODEL_BYTES:
+                    partial.unlink()
+                raise ValueError(f"The speech model could not be downloaded (curl status {exc.returncode})") from None
+        if partial.stat().st_size != WHISPER_MODEL_BYTES:
+            partial.unlink()
+            raise ValueError("The download of the speech model was damaged, try again")
+        partial.replace(path)
+    return path
 
 
 def local_model_path():
@@ -1041,14 +1070,15 @@ def read_wav(audio):
 
 
 def ensure_local_model():
-    path = local_model_path()
-    name, url, size = (WHISPER_MODEL, WHISPER_MODEL_URL, "1.6 GB") if MACOS else (LOCAL_MODEL, LOCAL_MODEL_URL, "2.4 GB")
+    if MACOS:
+        return ensure_whisper_model()
+    path = data_dir() / "models" / LOCAL_MODEL
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_suffix(".part")
-        print(f"Downloading {name} ({size}, once)", file=sys.stderr)
+        print(f"Downloading {LOCAL_MODEL} (2.4 GB, once)", file=sys.stderr)
         subprocess.run(["curl", "-fL", "--retry", "5", "--retry-all-errors", "-C", "-", "-sS",
-                        "-o", str(partial), url], check=True)
+                        "-o", str(partial), LOCAL_MODEL_URL], check=True)
         partial.replace(path)
     return path
 
@@ -1361,6 +1391,10 @@ def main():
                args.retry is not None)
     if sum(map(bool, actions)) != 1 or (args.compare and not args.audio):
         parser.error("provide one audio file or one action")
+    if MACOS:
+        # Discard stops us with SIGTERM. Leave through the normal way out, so that whisper-cli or the download
+        # stops too and the temporary copy of the recording is deleted.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         if args.configure:
             configure(args.configure)
