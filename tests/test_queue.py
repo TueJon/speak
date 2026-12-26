@@ -19,7 +19,7 @@ case "$1" in */live.py)
     while :; do sleep 0.02; done ;; esac
 n=1; while ! mkdir "$SPEAK_TEST_ROOT/clip$n" 2>/dev/null; do n=$((n + 1)); done
 echo "transcribe $n $SPEAK_CLIP" >> "$SPEAK_TEST_ROOT/calls"
-while [ ! -f "$SPEAK_TEST_ROOT/release$n" ]; do sleep 0.02; done
+while [ -d "$SPEAK_TEST_ROOT" ] && [ ! -f "$SPEAK_TEST_ROOT/release$n" ]; do sleep 0.02; done
 [ -f "$SPEAK_TEST_ROOT/fail$n" ] && { echo "speak: offline" >&2; exit 1; }
 cat "$SPEAK_TEST_ROOT/say$n" 2>/dev/null || echo "Clip $n."
 """
