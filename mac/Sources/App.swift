@@ -5,12 +5,17 @@ import ServiceManagement
 import UserNotifications
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    enum State { case idle, recording, transcribing }
+    enum State {
+        case idle, recording, transcribing
+        /// The recording broke off while you were speaking. Calls stay silent until you have seen that.
+        case brokenOff
+    }
 
     private let calls = CallMic()
     private var item: NSStatusItem!
     private var recorder: Recorder?
     private var transcription: Transcription?
+    private var retrying = false
     private var state = State.idle { didSet { showState() } }
     private let badge = Badge()
     private var began = Date()
@@ -61,6 +66,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .idle: start()
         case .recording: finish()
         case .transcribing: notify("Busy, still transcribing the previous recording.")
+        case .brokenOff: break
         }
     }
 
@@ -107,9 +113,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do {
             if try recorder.check() { notify("The microphone changed, Speak records with \(recorder.mic.name) now.") }
         } catch {
-            endRecording()
+            // You may still be talking: the call must not hear the rest.
+            stopRecorder()
+            state = .brokenOff
+            play("Basso")
+            let saved = Clips.keep(reason: error.localizedDescription)
+            tell("The recording stopped.", error.localizedDescription + (saved
+                ? "\n\nWhat you said so far is saved, transcribe it from the menu."
+                : "\n\nWhat you said so far is in \(Paths.current.path). Copy it before you dictate again.")
+                + "\n\nCalls hear you again when you close this message.")
+            calls.gate.closed = false
             state = .idle
-            keep(error.localizedDescription)
         }
     }
 
@@ -122,11 +136,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func endRecording() {
+    private func stopRecorder() {
         watch?.invalidate()
         watch = nil
         recorder?.stop()
         recorder = nil
+    }
+
+    private func endRecording() {
+        stopRecorder()
         calls.gate.closed = false
     }
 
@@ -159,6 +177,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let run = Transcription()
         transcription = run
+        retrying = false
         run.run([Paths.current.path]) { [weak self] text, problem in
             guard let self, transcription === run else { return }  // cancelled
             transcription = nil
@@ -183,12 +202,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func cancel() {
         switch state {
-        case .idle: return
+        case .idle, .brokenOff: return
         case .recording: endRecording()
         case .transcribing:
             guard let run = transcription else { return }  // the question about a long recording is open
             transcription = nil
             run.cancel()
+            // A retry works on a saved recording, which stays.
+            if retrying {
+                state = .idle
+                return play("Funk")
+            }
         }
         Clips.discard()
         state = .idle
@@ -200,9 +224,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard state == .idle else { return }
         let clip = sender.representedObject as? String
         state = .transcribing
-        // No recording is running, so cancel would find nothing to discard; it only stops the retry.
         let run = Transcription()
         transcription = run
+        retrying = true
         run.run(["--retry"] + (clip.map { [$0] } ?? [])) { [weak self] text, problem in
             guard let self, transcription === run else { return }
             transcription = nil
@@ -220,11 +244,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .idle: "waveform"
         case .recording: "record.circle.fill"
         case .transcribing: "ellipsis.circle"
+        case .brokenOff: "exclamationmark.triangle"
         }
         item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Speak")
         item.button?.contentTintColor = state == .recording ? .systemRed : nil
         switch state {
         case .idle: badge.hide()
+        case .brokenOff: badge.show("Recording stopped", color: .systemRed)
         case .recording: badge.record(since: began) { [weak self] in
             guard let self else { return "" }
             return calls.gate.closed && calls.listeners.contains(where: \.onCallMic) ? "Call hears silence" : ""
@@ -256,8 +282,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let keys = Hotkeys.label(shortcut)
-        add(state == .recording ? "Stop and paste  \(keys)" : "Start dictation  \(keys)", state == .transcribing ? nil : #selector(toggle))
-        if state != .idle { add("Discard  ⇧\(keys)", #selector(cancel)) }
+        add(state == .recording ? "Stop and paste  \(keys)" : "Start dictation  \(keys)", state == .idle || state == .recording ? #selector(toggle) : nil)
+        if state == .recording || state == .transcribing { add("Discard  ⇧\(keys)", #selector(cancel)) }
         let failed = Clips.failed()
         if !failed.isEmpty {
             let saved = submenu("Transcribe a saved recording")
@@ -301,7 +327,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func flip(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
         save(name, Config.isOn(name) ? "off" : "on")
-        if name == "mute_others" { calls.gate.closed = state == .recording && Config.isOn(name) }
+        if name == "mute_others" { calls.gate.closed = (state == .recording || state == .brokenOff) && Config.isOn(name) }
     }
 
     @objc private func chooseMic(_ sender: NSMenuItem) { save("mac_microphone", sender.representedObject as? String) }

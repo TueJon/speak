@@ -16,6 +16,9 @@ final class Recorder {
     // For check().
     private var lastCallbacks = 0
     private var stalled = 0
+    private var waiting = true  // no audio since the microphone was opened
+    private var openFailed = false
+    private var lastAudio = Date()
 
     static let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
 
@@ -33,7 +36,8 @@ final class Recorder {
     }
 
     private static func converter(for mic: Microphone) throws -> AVAudioConverter {
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: CA.sampleRate(mic.id),
+        let rate = CA.sampleRate(mic.id)  // 0 for a device that is gone, which AVAudioFormat accepts
+        guard rate > 0, let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
                                          channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: format, to: target) else {
             throw AudioError(message: "\(mic.name) has an unknown audio format")
@@ -56,17 +60,34 @@ final class Recorder {
         }
     }
 
-    /// Twice a second while recording. True if it had to go on with another microphone or sample rate; throws if
-    /// it cannot go on. What was recorded so far is in the file either way.
+    /// Twice a second while recording. Opens the microphone again if it went away or changed its sample rate. True
+    /// if it goes on with another one; throws after 10 seconds without any audio. What was recorded so far is in
+    /// the file either way.
     func check() throws -> Bool {
         let (count, broken) = queue.sync { (callbacks, failed) }
         if broken { throw AudioError(message: "The recording could not be written, is the disk full?") }
-        stalled = count == lastCallbacks ? stalled + 1 : 0
+        if count == lastCallbacks {
+            stalled += 1
+        } else {
+            stalled = 0
+            waiting = false
+            lastAudio = Date()
+        }
         lastCallbacks = count
-        guard stalled >= 4 || CA.sampleRate(mic.id) != converter.inputFormat.sampleRate else { return false }
-        guard let next = Devices.microphone() else { throw AudioError(message: "The microphone is gone") }
-        try reopen(next)
-        return true
+        // A Bluetooth microphone can take seconds to start.
+        guard openFailed || stalled >= (waiting ? 10 : 4) || CA.sampleRate(mic.id) != converter.inputFormat.sampleRate
+        else { return false }
+        if Date().timeIntervalSince(lastAudio) > 10 { throw AudioError(message: "The microphone delivers no sound") }
+        guard let next = Devices.microphone() else {
+            openFailed = true
+            return false
+        }
+        let other = next.uid != mic.uid
+        do { try reopen(next) } catch {
+            openFailed = true
+            return false
+        }
+        return other
     }
 
     func reopen(_ next: Microphone) throws {
@@ -78,6 +99,8 @@ final class Recorder {
         }
         mic = next
         stalled = 0
+        waiting = true
+        openFailed = false
         try open()
     }
 
