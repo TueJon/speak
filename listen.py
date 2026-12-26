@@ -14,7 +14,8 @@ import time
 
 import numpy
 
-from live import RATE, GrowingWav
+from live import RATE, GrowingWav, write_atomic
+import transcribe as core
 
 POLL = 0.25
 FRAME = RATE // 10      # samples that are judged together: 0.1 s
@@ -72,9 +73,26 @@ def muted(microphone):
     return "yes" in out
 
 
+def runtime(name):
+    return core.runtime_dir() / name
+
+
+def overlay():
+    """Whether the GNOME extension runs. It shows the warning itself, from the file "silent"."""
+    try:
+        pid = runtime("overlay").read_text().strip()
+        return Path(f"/proc/{pid}/comm").read_text().strip() == "gnome-shell"
+    except OSError:
+        return False
+
+
 def show(microphone):
     """Show the warning and return its id, or None."""
-    if muted(microphone):
+    silenced = muted(microphone)
+    write_atomic(runtime("silent"), f"{'muted' if silenced else 'quiet'}\n{microphone}")
+    if overlay():
+        return None
+    if silenced:
         text = "Your microphone is muted. Unmute it and say it again."
     else:
         text = "No speech arrives. Is the microphone muted, or the wrong one selected?"
@@ -117,11 +135,14 @@ def main():
         silent = listener.silent(now)
         if silent and not shown:
             notification = show(microphone)
-        elif shown and not silent and notification:
-            close(notification)
-            notification = None
+        elif shown and not silent:
+            runtime("silent").unlink(missing_ok=True)
+            if notification:
+                close(notification)
+                notification = None
         shown = silent
         time.sleep(POLL)
+    runtime("silent").unlink(missing_ok=True)
     if notification:
         close(notification)
 
