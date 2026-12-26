@@ -20,6 +20,8 @@ speak command off "Note"                               # on, remove
 
 `add` with a name that exists replaces that command.
 
+<p align="center"><img src="screenshots/voice-commands.png" width="560" alt="Settings with three voice commands, each with its phrases, an edit and a remove button and a switch"></p>
+
 ## The script
 
 - It is shell code for bash. The text is in `$SPEAK_TEXT`, without the phrase; the command's name is in `$SPEAK_COMMAND`.

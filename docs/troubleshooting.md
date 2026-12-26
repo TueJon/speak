@@ -8,6 +8,8 @@
   from a source checkout, `./install.sh --cpu` avoids the GPU.
 - **"Recording, but Speak hears nothing" or "Nothing heard":** the microphone is muted (in the system or with its own
   button), or the wrong one is selected in Settings.
+- **A voice command does nothing:** `speak command test "what you said"` shows whether the phrase matches; the history shows
+  what the engine wrote. If the script did not start, see `last-run.log`; if no terminal opened, `$XDG_RUNTIME_DIR/speak/commands.log`.
 - **No top-bar icon:** enable the AppIndicator extension:
   `gnome-extensions enable ubuntu-appindicators@ubuntu.com`.
 

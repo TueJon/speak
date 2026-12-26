@@ -9,6 +9,8 @@
 | | `speak retry` | Transcribe the recordings that failed again |
 | | `speak command` | [Voice commands](commands.md): list, add, test |
 | | `speak app` | Open the window |
+| | `speak update` | Install the latest release |
+| | `speak version` | Print the installed version |
 
 Change the shortcuts with `SHORTCUT='<Super>r' CANCEL_SHORTCUT='<Shift><Super>r' ./install.sh`
 or in Settings → Keyboard; the top-bar menu and the window show the current ones. Ctrl+Alt+D is taken by GNOME's "show desktop".
