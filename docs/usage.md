@@ -35,6 +35,20 @@ to a file first, so a failed stream costs nothing but time: the file is then tra
 the usual way. Live engines do not see the whole clip at once and may punctuate a little
 differently; the Compare page and the history show which engine wrote what.
 
+### The bubble at the text cursor
+
+On GNOME 50, a small bubble right below the text cursor replaces the top-bar icon and the notifications:
+
+- **While you speak** it shows the microphone level and, in live mode, the last three lines of text; words that may still change
+  are dimmer. Without live mode it shows the last seconds as a waveform, and the time.
+- **Point at it** for *Discard* and *Stop and paste*. It never takes the keyboard away from your app.
+- **When you stop**, the words leave for your text, a check mark appears and the bubble is gone.
+- **If something is wrong**, it says so in words, with a button such as *Unmute* or *Open Speak*.
+
+The first install switches it on; GNOME loads it when you log out and in. **Settings → Output → Bubble at the text cursor** brings
+the top-bar icon and the notifications back. If an app does not tell where its text cursor is, the bubble is at the bottom of the
+screen; `"overlay_place": "bottom"` in `~/.config/speak/config.json` always puts it there. GNOME's "Reduce animation" is respected.
+
 ### Dictate again while the last clip is transcribed
 
 Press the shortcut again right after you stopped: the next recording starts while the last clip is still transcribed, as

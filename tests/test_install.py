@@ -25,7 +25,7 @@ class InstallTests(unittest.TestCase):
                 .replace('AUTO="$HOME/.config/autostart/speak-indicator.desktop"',
                          f'AUTO="{root}/autostart/speak-indicator.desktop"')
             )
-            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "listen.py", "confirm.py", "spacing.py", "pasted.py", "commands.py",
+            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "listen.py", "confirm.py", "spacing.py", "pasted.py", "commands.py", "overlay.py",
                          "requirements.txt", "vocabulary.example.txt", "sounds", "live.py", "data", "get.sh",
                          "VERSION"):
                 (root / name).symlink_to(REPO / name)
@@ -89,7 +89,7 @@ class InstallTests(unittest.TestCase):
             install.write_text(
                 (REPO / "install.sh").read_text()
                 .replace('BIN_DIR="$HOME/.local/bin"', f'BIN_DIR="{bin_dir}"'))
-            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "listen.py", "confirm.py", "spacing.py", "pasted.py", "commands.py",
+            for name in ("transcribe.py", "press_keys.py", "mute_mics.py", "listen.py", "confirm.py", "spacing.py", "pasted.py", "commands.py", "overlay.py",
                          "requirements.txt", "vocabulary.example.txt", "bin", "sounds", "live.py", "data", "get.sh",
                          "VERSION"):
                 (checkout / name).symlink_to(REPO / name)
@@ -287,6 +287,52 @@ class PackageManagerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse([c for c in box.commands() if c.startswith("sudo")])
             self.assertIn("Missing system packages: curl ffmpeg", result.stderr)
+
+
+class BubbleTests(unittest.TestCase):
+    ID = "speak@jonastuechler.at"
+
+    def box(self, directory, version="50.1"):
+        box = Sandbox(Path(directory))
+        box.stub(box.stubs / "gnome-shell", f"echo 'GNOME Shell {version}'")
+        box.target = box.home / ".local/share/gnome-shell/extensions" / self.ID
+        box.setting = box.root / "gsettings.org.gnome.shellenabled-extensions"
+        box.setting.write_text("['other@example.org']\n")
+        return box
+
+    def run_install(self, box):
+        result = box.run(SPEAK_PKG_MANAGER="none", XDG_CURRENT_DESKTOP="ubuntu:GNOME")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_the_first_install_switches_it_on_and_updates_keep_the_choice(self):
+        with TemporaryDirectory() as directory:
+            box = self.box(directory)
+            self.assertIn("next login", self.run_install(box))
+            self.assertTrue((box.target / "extension.js").is_file())
+            self.assertEqual(box.setting.read_text(), f"['other@example.org', '{self.ID}']\n")
+            subprocess.run(["python3", str(box.app / "overlay.py"), "off"], env=box.env, check=True)
+            self.assertEqual(box.setting.read_text(), "['other@example.org']\n")
+            (box.target / "extension.js").write_text("old")
+            self.assertNotIn("next login", self.run_install(box))
+            self.assertNotEqual((box.target / "extension.js").read_text(), "old")
+            self.assertEqual(box.setting.read_text(), "['other@example.org']\n")
+
+    def test_a_link_to_a_checkout_is_replaced_and_the_checkout_stays(self):
+        with TemporaryDirectory() as directory:
+            box = self.box(directory)
+            box.target.parent.mkdir(parents=True)
+            box.target.symlink_to(REPO / "extension" / self.ID)
+            self.run_install(box)
+            self.assertFalse(box.target.is_symlink())
+            self.assertTrue((REPO / "extension" / self.ID / "extension.js").is_file())
+
+    def test_another_gnome_version_gets_none(self):
+        with TemporaryDirectory() as directory:
+            box = self.box(directory, "48.2")
+            self.run_install(box)
+            self.assertFalse(box.target.exists())
+            self.assertEqual(box.setting.read_text(), "['other@example.org']\n")
 
 
 class InstallBehaviourTests(unittest.TestCase):

@@ -1,0 +1,37 @@
+/* shadcn/ui, zinc: a calm surface, a hairline, one accent. The accent is Speak's Sky and Speak blue. */
+.speak-bubble { background-color: rgba(12, 12, 15, 0.96); border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 22px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32); color: #fafafa; }
+.speak-wave { -speak-voice: #95baff; -speak-warn: #fbbf24; -speak-ok: #4ade80; }
+.speak-text { font-size: 15px; font-weight: 500; color: #fafafa; }
+.speak-cursor { width: 2px; height: 18px; border-radius: 1px; background-color: #8fc2ff; }
+.speak-spark { width: 2px; border-radius: 1px; background-color: #4c8dff; box-shadow: 0 0 6px 1px rgba(76, 141, 255, 0.55); }
+.speak-hint { font-size: 15px; font-weight: 500; color: #a1a1aa; }
+.speak-clock { font-size: 13px; font-weight: 500; font-feature-settings: "tnum"; color: #8b8b94; }
+.speak-buttons { spacing: 4px; }
+.speak-round { width: 28px; height: 28px; border-radius: 14px; padding: 0; color: #a1a1aa; background-color: transparent; transition-duration: 150ms; }
+.speak-round:hover { background-color: rgba(255, 255, 255, 0.12); color: #fafafa; }
+.speak-round:active { background-color: rgba(255, 255, 255, 0.2); }
+.speak-primary { background-color: #fafafa; color: #18181b; }
+.speak-primary:hover { background-color: #ffffff; color: #09090b; }
+.speak-primary:active { background-color: #d4d4d8; }
+.speak-icon { icon-size: 14px; }
+.speak-note-icon { icon-size: 16px; color: #a1a1aa; }
+.speak-note-icon.speak-warn { color: #fbbf24; }
+.speak-note-text { font-size: 15px; font-weight: 500; color: #fafafa; }
+.speak-button { border-radius: 14px; padding: 5px 13px; font-size: 13px; font-weight: 600; background-color: #fafafa; color: #18181b; transition-duration: 150ms; }
+.speak-button:hover { background-color: #ffffff; }
+.speak-button:active { background-color: #d4d4d8; }
+
+.speak-light { background-color: rgba(255, 255, 255, 0.98); border-color: rgba(9, 9, 11, 0.1); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16); color: #09090b; }
+.speak-light .speak-wave { -speak-voice: #285bd4; -speak-warn: #d97706; -speak-ok: #16a34a; }
+.speak-light .speak-text, .speak-light .speak-note-text { color: #09090b; }
+.speak-light .speak-cursor { background-color: #285bd4; }
+.speak-light .speak-hint, .speak-light .speak-clock, .speak-light .speak-note-icon { color: #71717a; }
+.speak-light .speak-note-icon.speak-warn { color: #d97706; }
+.speak-light .speak-round { color: #71717a; }
+.speak-light .speak-round:hover { background-color: rgba(9, 9, 11, 0.07); color: #09090b; }
+.speak-light .speak-round:active { background-color: rgba(9, 9, 11, 0.13); }
+.speak-light .speak-primary, .speak-light .speak-button { background-color: #18181b; color: #fafafa; }
+.speak-light .speak-primary:hover, .speak-light .speak-button:hover { background-color: #3f3f46; color: #fafafa; }
+
+.speak-contrast { border: 2px solid #ffffff; }
+.speak-contrast.speak-light { border-color: #000000; }

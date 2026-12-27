@@ -26,6 +26,7 @@ apply needs nothing; a place you skip will be wrong for users.
 | A new program file | `install.sh`, the lists in `tests/test_install.py`, the overview in `docs/architecture.md` |
 | A file Speak writes, or a new system package | Uninstall in `docs/install.md`; packages in `install.sh` |
 | What is sent, stored or paid | `docs/engines.md`, prices in `transcribe.py` |
+| The bubble at the text cursor | `extension/README.md`, `tests/overlay_check.py`; a new GNOME version in its `metadata.json` once it was tried there |
 | Desktops or terminals that work | `docs/desktop-support.md` |
 | A new way to fail | `docs/troubleshooting.md`, logs in `.github/ISSUE_TEMPLATE/bug_report.md` |
 | A decision that is not obvious from the code | Design notes in `docs/architecture.md` |

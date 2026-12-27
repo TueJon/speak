@@ -35,9 +35,11 @@ Open **Speak**, choose an engine and check your microphone. See the [installatio
 
 <p align="center"><a href="docs/screenshots/dictate.png"><img src="docs/screenshots/dictate-preview.png" width="560" alt="Dictate tab with a Start dictation button and a copy button beside each recent transcript"></a></p>
 
+<p align="center"><img src="docs/screenshots/bubble.png" width="560" alt="A small dark bubble below the text cursor of an editor with a level meter and three lines of live text"></p>
+
 ## At a glance
 
-- **Live preview.** See words in the top bar as you speak with Soniox or OpenAI.
+- **A bubble at your cursor.** On GNOME 50, Speak shows [what it hears](docs/usage.md#the-bubble-at-the-text-cursor) where you write: live words with Soniox or OpenAI, otherwise the waveform.
 - **Engine choice.** Dictate offline with Cohere Transcribe 2, or [choose a cloud engine](docs/engines.md) and add your API key. Supply names and technical terms in your vocabulary.
 - **Nothing gets lost.** If an engine fails, the next one takes over, down to the local model. If all fail, the recording is kept and you [try again](docs/usage.md#when-a-transcription-fails) with one click.
 - **No surprise bills.** Forgot to stop? From 10 minutes on, Speak shows length, price and time and [asks first](docs/usage.md#long-recordings).

@@ -33,6 +33,7 @@ the private local model), check the microphone, done.
 ```bash
 pkill -f speak-indicator
 rm -f ~/.local/bin/speak{,-indicator,-app}
+gnome-extensions disable speak@jonastuechler.at; rm -rf ~/.local/share/gnome-shell/extensions/speak@jonastuechler.at
 rm -f ~/.config/autostart/speak-indicator.desktop
 rm -f ~/.local/share/applications/at.jonastuechler.Speak.desktop
 rm -rf ~/.local/share/speak ~/.config/speak ~/.local/state/speak

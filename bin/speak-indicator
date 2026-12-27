@@ -12,6 +12,7 @@ import fcntl
 import os
 import subprocess
 import sys
+import time
 
 import gi
 
@@ -58,7 +59,8 @@ if IDLE_ICON == OWN_ICON:
     ind.set_icon_theme_path(ICON_DIR)  # the tray finds the icon even if its theme cache is stale
 menu = Gtk.Menu()
 sys.path.insert(0, os.path.expanduser("~/.local/share/speak"))
-import transcribe as core  # noqa: E402  (installed by install.sh)
+import overlay  # noqa: E402  (installed by install.sh)
+import transcribe as core  # noqa: E402
 
 
 def add(label, *args):
@@ -160,8 +162,13 @@ def remind(state):
     if limit and length >= max(limit, 2 * _reminded):
         _reminded = length
         stop = f" {_keys['dictate']} stops it." if _keys.get("dictate") else ""
-        subprocess.Popen(["notify-send", "-a", "Speak", "-u", "critical", f"Still recording: {core.duration(length)}",
-                          f"Nothing is transcribed before you say so.{stop}"])
+        title, text = f"Still recording: {core.duration(length)}", f"Nothing is transcribed before you say so.{stop}"
+        if overlay.running(RUNDIR):
+            with open(os.path.join(RUNDIR, "message.tmp"), "w", encoding="utf-8") as fh:
+                fh.write(f"{time.time()}\n60000\n{title}. {text}")
+            os.replace(fh.name, os.path.join(RUNDIR, "message"))
+        else:
+            subprocess.Popen(["notify-send", "-a", "Speak", "-u", "critical", title, text])
 
 
 _shown = None
@@ -185,6 +192,9 @@ def show_live_text(state):
 
 def poll():
     global _last, _shown
+    status = AppInd.IndicatorStatus.PASSIVE if overlay.running(RUNDIR) else AppInd.IndicatorStatus.ACTIVE
+    if ind.get_status() != status:
+        ind.set_status(status)
     sync_config()
     sync_failed()
     try:
