@@ -1,4 +1,4 @@
-# Experiment: the bubble at the text cursor
+# The bubble at the text cursor
 
 A GNOME Shell extension that replaces the top-bar icon and the notifications with one bubble where the text will land.
 
@@ -8,13 +8,14 @@ A GNOME Shell extension that replaces the top-bar icon and the notifications wit
 | Recording, file mode | the last three seconds as a waveform, and the time |
 | Muted, or no sound | the bubble turns yellow, with *Unmute* or *Sound settings* |
 | Transcribing | moving bars, the live text dimmed |
+| Pasting | the words leave, a lit cursor flies from the bubble into the text cursor of the app |
 | Pasted | it closes to a circle, draws a check mark and is gone after 0.6 s |
 | Anything wrong | the message in words, with *Open Speak* |
 
 Point at it for *Discard* and *Stop and paste*. It never takes the keyboard.
 
-**Try it:** `extension/try.sh on`, then log out and in. Back with `extension/try.sh off`.
-`"overlay_place": "bottom"` in `~/.config/speak/config.json` puts it at the bottom of the screen.
+`install.sh` copies it for the GNOME versions in `metadata.json`. To try a change on your own desktop, run `./install.sh --update` and
+log out and in: GNOME on Wayland loads the code of an extension only at login.
 
 ## How it works
 
@@ -34,6 +35,8 @@ Point at it for *Discard* and *Stop and paste*. It never takes the keyboard.
 - **Words are pieces of their own** (`caption.js`). They come in one after the other, never move while they are read, and leave with
   their line. The shape opens before a word shows, so nothing is cut off at the edge.
 - **One sign** (`wave.js`): the meter, the waveform, the working bars and the check mark are one drawing that turns into the next.
+- **The text goes where it belongs.** Right before the paste, `speak` writes the file `pasting`. Only the lit cursor leaves the bubble, no
+  words over the text of the app: their font and place there are unknown, and a near miss would look broken.
 - "Reduce animation" in GNOME's settings is respected: everything is simply in its place.
 
 ## Tests
@@ -45,5 +48,5 @@ second without a graphics card. Run at most two at a time: each needs about ten 
 
 ## Open
 
-- Not tried on a real desktop yet: Chrome, Electron, XWayland apps, terminals, two monitors, fractional scaling.
-- The question before a long recording is still a window. Settings have no switch for the overlay yet.
+- Checked in a private Shell with a GTK text field, and in a terminal on a real desktop. Not checked: XWayland apps, fractional scaling.
+- The question before a long recording is still a window.

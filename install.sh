@@ -230,6 +230,7 @@ install_scripts() {
     install_script "$REPO_DIR/spacing.py" "$SPEAK_HOME/spacing.py"
     install_script "$REPO_DIR/pasted.py" "$SPEAK_HOME/pasted.py"
     install_script "$REPO_DIR/commands.py" "$SPEAK_HOME/commands.py"
+    install_script "$REPO_DIR/overlay.py" "$SPEAK_HOME/overlay.py"
     # `speak update` runs get.sh and needs to know where this copy came from.
     install_script "$REPO_DIR/get.sh" "$SPEAK_HOME/get.sh"
     install -m 0644 "$REPO_DIR/VERSION" "$SPEAK_HOME/VERSION"
@@ -253,6 +254,26 @@ install_scripts() {
     if [[ ! -e "$words" ]]; then
         mkdir -p -m 700 "$(dirname "$words")"
         install -m 0600 "$REPO_DIR/vocabulary.example.txt" "$words"
+    fi
+}
+
+# The bubble at the text cursor, a GNOME Shell extension. The first install switches it on, later ones leave the choice alone.
+install_bubble() {
+    local id=speak@jonastuechler.at version
+    local target="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$id"
+    is_gnome && command -v gsettings >/dev/null || return 0
+    version="$(gnome-shell --version 2>/dev/null)" || return 0
+    [[ "$version" =~ ([0-9]+) ]] && grep -q "\"${BASH_REMATCH[1]}\"" "$REPO_DIR/extension/$id/metadata.json" || return 0
+    local first=true
+    if [[ -e "$target" ]]; then first=false; fi
+    mkdir -p "${target%/*}"
+    rm -rf "$target.new"
+    cp -r "$REPO_DIR/extension/$id" "$target.new"
+    rm -rf "$target"   # a link to a checkout goes, not what it points to
+    mv "$target.new" "$target"
+    if "$first"; then
+        python3 "$SPEAK_HOME/overlay.py" first
+        say "Speak shows a bubble at the text cursor from your next login on (Settings -> Output switches it off)."
     fi
 }
 
@@ -446,6 +467,7 @@ if "$update_only"; then
     install_system_packages   # only reports what is missing
     install_engine
     install_scripts
+    install_bubble
     register_shortcuts
     write_autostart
     restart_indicator
@@ -469,6 +491,7 @@ if "$cpu_only"; then touch "$SPEAK_HOME/local-cpu"; else rm -f "$SPEAK_HOME/loca
 # 3) Install the scripts -------------------------------------------------
 say "Installing scripts"
 install_scripts
+install_bubble
 
 # 4) The local model only with --with-model; otherwise on first use -----
 if "$with_model"; then

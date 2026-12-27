@@ -3,6 +3,7 @@
 .speak-wave { -speak-voice: #95baff; -speak-warn: #fbbf24; -speak-ok: #4ade80; }
 .speak-text { font-size: 15px; font-weight: 500; color: #fafafa; }
 .speak-cursor { width: 2px; height: 18px; border-radius: 1px; background-color: #8fc2ff; }
+.speak-spark { width: 2px; border-radius: 1px; background-color: #4c8dff; box-shadow: 0 0 6px 1px rgba(76, 141, 255, 0.55); }
 .speak-hint { font-size: 15px; font-weight: 500; color: #a1a1aa; }
 .speak-clock { font-size: 13px; font-weight: 500; font-feature-settings: "tnum"; color: #8b8b94; }
 .speak-buttons { spacing: 4px; }

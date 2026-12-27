@@ -15,6 +15,7 @@ import time
 import numpy
 
 from live import RATE, GrowingWav, write_atomic
+import overlay
 import transcribe as core
 
 POLL = 0.25
@@ -77,20 +78,11 @@ def runtime(name):
     return core.runtime_dir() / name
 
 
-def overlay():
-    """Whether the GNOME extension runs. It shows the warning itself, from the file "silent"."""
-    try:
-        pid = runtime("overlay").read_text().strip()
-        return Path(f"/proc/{pid}/comm").read_text().strip() == "gnome-shell"
-    except OSError:
-        return False
-
-
 def show(microphone):
     """Show the warning and return its id, or None."""
     silenced = muted(microphone)
     write_atomic(runtime("silent"), f"{'muted' if silenced else 'quiet'}\n{microphone}")
-    if overlay():
+    if overlay.running(core.runtime_dir()):     # the bubble shows it, from the file "silent"
         return None
     if silenced:
         text = "Your microphone is muted. Unmute it and say it again."

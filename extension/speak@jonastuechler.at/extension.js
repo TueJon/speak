@@ -159,6 +159,10 @@ export default class Speak extends Extension {
             this._bubble.silent(reason);
         else if (state === 'transcribing')
             this._bubble.work();
+        const pasting = state === 'transcribing' && GLib.file_test(path(this._run, 'pasting'), GLib.FileTest.EXISTS);
+        if (pasting && !this._pasting)
+            this._bubble.send(this._wish === 'cursor' ? this._caret.place : null);
+        this._pasting = pasting;
         if (fresh) {
             const [, time, ...text] = message.split('\n');
             this._bubble.message(text.join('\n').trim(), Number(time) || 3000, ACTIVE.includes(state) && state !== 'transcribing');

@@ -41,7 +41,7 @@ export const Caption = GObject.registerClass(class SpeakCaption extends St.Widge
         this._words = [];
         this._gone = [];
         this._dropped = this._quiet = this._sweep = 0;
-        this._busy = false;
+        this._busy = this._sent = false;
         this.lines = 0;
         this.end = 0;
         this._line = 0;
@@ -104,6 +104,18 @@ export const Caption = GObject.registerClass(class SpeakCaption extends St.Widge
         this._words.forEach(word => { word.firm = true; });
     }
 
+    /** The words leave for the text cursor of the app: up or down, the first ones first. */
+    send(up) {
+        this._sent = true;
+        const flow = Math.min(0.012, 0.12 / this._words.length);
+        this._words.forEach((word, i) => {
+            word.wait = i * flow;
+            word.alpha.tune(0.34);
+            word.rise.tune(0.5);
+            word.away = up ? -14 : 14;
+        });
+    }
+
     // Where the lines break -------------------------------------------------------
     _break() {
         const unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -156,8 +168,8 @@ export const Caption = GObject.registerClass(class SpeakCaption extends St.Widge
         }
     }
 
-    /** @param room  how much of the width is open at this moment */
-    step(seconds, room) {
+    /** @param room, depth  how much of the width and height is open at this moment */
+    step(seconds, room, depth) {
         const unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         this._quiet += seconds;
         if (this._quiet > SETTLE)
@@ -172,7 +184,12 @@ export const Caption = GObject.registerClass(class SpeakCaption extends St.Widge
         for (const word of [...this._words, ...this._gone]) {
             word.wait -= seconds;
             const leaving = word.alpha.goal === 0 && this._gone.includes(word);
-            if (word.wait <= 0 && !leaving) {
+            if (this._sent) {
+                if (word.wait <= 0 && word.alpha.goal) {
+                    word.alpha.goal = 0;
+                    word.rise.goal = word.away;
+                }
+            } else if (word.wait <= 0 && !leaving) {
                 last = word;
                 word.alpha.goal = word.firm ? 1 : LOOSE;
                 word.rise.goal = 0;
@@ -181,7 +198,7 @@ export const Caption = GObject.registerClass(class SpeakCaption extends St.Widge
             const y = word.y - this._scroll.value;
             let alpha = word.alpha.value * clamp(1 + y / (PITCH * 0.75));
             // The bubble opens for a word before the word shows, it never cuts one off.
-            alpha *= clamp((room - word.x.value - word.width) / 14 + 1);
+            alpha *= clamp((room - word.x.value - word.width) / 14 + 1) * (this._sent ? clamp((depth - y - PITCH) / 8 + 1) : 1);
             if (this._busy)
                 alpha *= 0.42 + 0.58 * Math.exp(-(((word.x.value + word.width / 2 + y - this._sweep) / 70) ** 2));
             word.label.opacity = Math.round(255 * clamp(alpha));

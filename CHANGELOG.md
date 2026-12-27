@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0 (2026-12-27)
+
+- **A bubble at your text cursor** (GNOME 50). It shows what Speak hears where you are writing: the live text word by word, or the
+  waveform, then the text on its way into the app and a check mark. Warnings and errors appear there too, with the button
+  that helps. It replaces the top-bar icon and the notifications; Settings → Output switches back. It appears after you log
+  out and in once.
+- **Fix**: a full `/tmp` no longer keeps a finished text off the clipboard ("Clipboard failed").
+
 ## 1.5.0 (2026-12-27)
 
 - **Dictate again at once.** Something comes to mind right after you stopped? Press the shortcut again; the last clip is

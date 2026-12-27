@@ -11,7 +11,9 @@ REPO = Path(__file__).resolve().parents[1]
 class PasteTests(unittest.TestCase):
     """The stop press on Wayland: GNOME gets the paste keys, other desktops keep the text on the clipboard."""
 
-    def stop(self, desktop):
+    COPY = 'wl-copy() { cat >> "$SPEAK_TEST_ROOT/clipboard"; }\n'
+
+    def stop(self, desktop, copy=COPY):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             app = root / "app"
@@ -33,7 +35,7 @@ class PasteTests(unittest.TestCase):
             hooks = root / "hooks.bash"
             hooks.write_text(
                 'notify-send() { printf "%s\\n" "${@: -1}" >> "$SPEAK_TEST_ROOT/notes"; }\n'
-                'wl-copy() { cat >> "$SPEAK_TEST_ROOT/clipboard"; }\n'
+                + copy +
                 "paplay() { :; }\n"
             )
             env = os.environ | {
@@ -49,6 +51,15 @@ class PasteTests(unittest.TestCase):
 
     def test_gnome_wayland_presses_the_paste_keys(self):
         pressed, clipboard, notes = self.stop("ubuntu:GNOME")
+        self.assertEqual(pressed, "shift+insert")
+        self.assertEqual(clipboard, "Hallo WeltHallo Welt")
+        self.assertIn("✓ Hallo Welt", notes)
+
+    def test_with_a_full_tmp_the_text_goes_to_wl_copy_as_an_argument(self):
+        # wl-copy without its file, as with "Disk quota exceeded"
+        pressed, clipboard, notes = self.stop("ubuntu:GNOME", (
+            'wl-copy() { [[ "${*: -2:1}" == -- ]] || { cat >/dev/null; return 1; }\n'
+            'printf "%s" "${@: -1}" >> "$SPEAK_TEST_ROOT/clipboard"; }\n'))
         self.assertEqual(pressed, "shift+insert")
         self.assertEqual(clipboard, "Hallo WeltHallo Welt")
         self.assertIn("✓ Hallo Welt", notes)

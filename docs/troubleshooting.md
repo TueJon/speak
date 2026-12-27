@@ -12,7 +12,9 @@
   button), or the wrong one is selected in Settings.
 - **A voice command does nothing:** `speak command test "what you said"` shows whether the phrase matches; the history shows
   what the engine wrote. If the script did not start, see `last-run.log`; if no terminal opened, `$XDG_RUNTIME_DIR/speak/commands.log`.
-- **No top-bar icon:** enable the AppIndicator extension:
+- **No bubble at the text cursor:** it needs GNOME 50 and one login after the install; see Settings → Output. If it is at the bottom
+  of the screen, the app does not tell GNOME where its text cursor is.
+- **No top-bar icon:** the bubble replaces it. With the bubble off, enable the AppIndicator extension:
   `gnome-extensions enable ubuntu-appindicators@ubuntu.com`.
 
 From the repository root, run the tests with `python3 -m unittest discover -s tests`.

@@ -7,6 +7,9 @@
 | GNOME (Wayland, X11) | yes | yes | yes | yes, with the AppIndicator extension (preinstalled on Ubuntu) |
 | KDE Plasma, Sway, Hyprland and others | yes | X11: yes; Wayland: the text goes to the clipboard | no, the installer prints what to bind | where the desktop shows tray icons |
 
+The [bubble at the text cursor](usage.md#the-bubble-at-the-text-cursor) needs GNOME 50. Everywhere else, and while it is off, Speak
+uses the top-bar icon and notifications.
+
 [Voice commands](commands.md) work on every desktop. A new tab in the focused terminal needs Ptyxis, GNOME Terminal or GNOME
 Console (not tested); otherwise a new window opens.
 

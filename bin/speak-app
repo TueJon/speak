@@ -25,6 +25,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango, PangoCairo
 DATA = Path.home() / ".local/share/speak"
 sys.path.insert(0, str(DATA))
 import commands as voice  # noqa: E402  (installed next to the model)
+import overlay  # noqa: E402
 import transcribe as core  # noqa: E402
 
 BIN = str(Path.home() / ".local/bin/speak")
@@ -333,7 +334,7 @@ class Welcome(Adw.Dialog):
         dictate = self.keys.get("dictate") or "the shortcut you set in your desktop's keyboard settings"
         status = Adw.StatusPage(icon_name="object-select-symbolic", title="Ready",
                                 description=f"Click into any text field and press <b>{GLib.markup_escape_text(dictate)}"
-                                            "</b>. The top bar shows when Speak listens. Live transcription, "
+                                            "</b>. Speak shows when it listens. Live transcription, "
                                             "your vocabulary and more are in Settings.")
         status.add_css_class("compact")
 
@@ -835,9 +836,12 @@ class Window(Adw.ApplicationWindow):
                                   subtitle="Calls and other apps hear nothing while you dictate. You still hear them.")
         self.mute.connect("notify::active", lambda row, _: row.get_active() != core.mute_others()
                           and core.set_mute_others(row.get_active()))
+        self.bubble = Adw.SwitchRow(title="Bubble at the text cursor", active=overlay.enabled(), subtitle=(
+            "Shows text, microphone and messages where you write, instead of the top-bar icon and notifications"))
+        self.bubble.connect("notify::active", self.bubble_changed)
         self.live = Adw.SwitchRow(title="Live transcription", active=core.live_mode(),
                                   subtitle="Streams while you speak: the text is ready right after the stop press, "
-                                           "and the top bar shows it as you go. Also in the top-bar menu.")
+                                           "and you see it as you go. Also in the top-bar menu.")
         self.live.connect("notify::active", lambda row, _: row.get_active() != core.live_mode()
                           and core.set_live_mode(row.get_active()))
         self.words = Gtk.TextView(top_margin=12, bottom_margin=12, left_margin=12, right_margin=12,
@@ -846,6 +850,12 @@ class Window(Adw.ApplicationWindow):
         self.words.get_buffer().set_text(read(core.vocabulary_path()))
         self.build_settings()
         return self.column(self.settings)
+
+    def bubble_changed(self, row, _):
+        overlay.enable(row.get_active())
+        if row.get_active():
+            # GNOME finds an extension that is new only at the next login.
+            GLib.timeout_add(800, lambda: overlay.running(RUN) or row.set_subtitle("Appears after you log out and in again"))
 
     def build_settings(self):
         """(Re)build the groups that depend on keys and models."""
@@ -965,6 +975,9 @@ class Window(Adw.ApplicationWindow):
         output.add(self.spacing)
         output.add(self.mute)
         output.kept = [self.paste, self.spacing, self.mute]
+        if overlay.supported():
+            output.add(self.bubble)
+            output.kept.append(self.bubble)
         styles = [("classic", "Classic", "The desktop's own sounds"), ("subtle", "Subtle", "Speak's own, short and quieter"),
                   ("off", "Off", "Silent; notifications still show")]
         sounds = Adw.ComboRow(title="Sounds", model=Gtk.StringList.new([t for _, t, _ in styles]))

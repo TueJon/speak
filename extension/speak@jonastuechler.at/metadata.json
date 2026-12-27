@@ -2,6 +2,6 @@
   "uuid": "speak@jonastuechler.at",
   "name": "Speak",
   "description": "Shows at the text cursor what Speak hears, instead of a top-bar icon and notifications.",
-  "shell-version": ["49", "50"],
+  "shell-version": ["50"],
   "url": "https://github.com/TueJon/speak"
 }

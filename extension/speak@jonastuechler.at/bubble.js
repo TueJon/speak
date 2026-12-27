@@ -87,7 +87,7 @@ export class Bubble {
     /** @param actions  stop, discard, open, unmute, sound */
     constructor(actions) {
         this._unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        this._mode = 'none';     // record, work, done, message
+        this._mode = 'none';     // record, work, sent, done, message
         this._reason = '';
         this._note = null;
 
@@ -136,8 +136,14 @@ export class Bubble {
         this._align = 0;
         this._above = false;
 
+        // The cursor that brings the text to the app, outside the bubble.
+        this._spark = new St.Widget({style_class: 'speak-spark', visible: false, opacity: 0});
+        this._flight = {x: new Spring(0, 0.4), y: new Spring(0, 0.46), height: new Spring(0, 0.4), alpha: new Spring(0, 0.2)};
+        this._flying = false;
+
         this._box.connect('notify::hover', () => this._layout());
         Main.uiGroup.add_child(this._box);
+        Main.uiGroup.add_child(this._spark);
         this._clock = new Clock(this._box, seconds => this._step(seconds));
 
         const settings = St.Settings.get();
@@ -150,7 +156,8 @@ export class Bubble {
         this._expire(0);
         this._clock.stop();
         this._box.destroy();
-        this._box = null;
+        this._spark.destroy();
+        this._box = this._spark = null;
     }
 
     _style() {
@@ -206,7 +213,7 @@ export class Bubble {
     }
 
     work() {
-        if (this._mode === 'work')
+        if (this._mode === 'work' || this._mode === 'sent')
             return;
         this._mode = 'work';
         this._reason = '';
@@ -215,6 +222,46 @@ export class Bubble {
         this._caption.work();
         this._hintLabel.text = 'Transcribing';
         this._layout();
+    }
+
+    /** The paste is on its way: the words leave towards the text cursor, and a lit cursor flies there. */
+    send(caret) {
+        if (this._mode !== 'work' || !caret)
+            return;
+        this._mode = 'sent';
+        this._caption.send(!this._above);
+        const unit = this._unit, words = this._parts.caption, scale = 0.7 + 0.3 * this._show.value;
+        const tall = PITCH - 4;
+        // From behind the last word, as far as the bubble is open.
+        const inside = this._caption.empty ? this._width.value - PAD : Math.min(words.x.value + this._caption.end + 3, this._width.value - PAD);
+        const x = this._left.value + inside * unit * scale;
+        const y = this._top.value + (this._above ? -this._height.value : 0) * unit + (this._height.value - TOP - PITCH / 2 - tall / 2) * unit;
+        // Only a short way: a cursor that crosses the screen would be a distraction.
+        if (St.Settings.get().enable_animations && Math.hypot(caret.x - this._left.value, caret.y - this._top.value) < 420 * unit) {
+            const {height, alpha} = this._flight;
+            [[this._flight.x, x, caret.x], [this._flight.y, y, caret.y], [height, tall * unit, caret.height]].forEach(([spring, from, to]) => {
+                spring.jump(from);
+                spring.goal = to;
+            });
+            alpha.jump(0);
+            alpha.goal = 1;
+            this._flying = true;
+        }
+        this._layout();
+    }
+
+    _fly(seconds) {
+        const {x, y, height, alpha} = this._flight;
+        [x, y, height, alpha].forEach(spring => spring.step(seconds));
+        // Arrived, it melts into the text cursor of the app.
+        if (Math.abs(x.goal - x.value) < 3 && Math.abs(y.goal - y.value) < 3)
+            alpha.goal = 0;
+        if (alpha.goal === 0 && alpha.value < 0.02)
+            this._flying = false;
+        this._spark.visible = this._flying;
+        this._spark.opacity = Math.round(255 * clamp(alpha.value));
+        this._spark.set_size(2 * this._unit, height.value);
+        this._spark.set_position(x.value, y.value);
     }
 
     /** `beside`: a recording goes on, so the message comes below it. */
@@ -275,7 +322,7 @@ export class Bubble {
             GLib.source_remove(this._timeout);
         this._timeout = time ? GLib.timeout_add(GLib.PRIORITY_DEFAULT, time * slowness(), () => {
             this._timeout = 0;
-            this._mode === 'record' || this._mode === 'work' ? this._dismiss() : this._close();
+            this._mode === 'record' || this._mode === 'work' || this._mode === 'sent' ? this._dismiss() : this._close();
             return GLib.SOURCE_REMOVE;
         }) : 0;
     }
@@ -304,9 +351,9 @@ export class Bubble {
     _layout() {
         const {wave, caption, hint, clock, buttons, icon, text, button: action, close} = this._parts;
         let width = 0, bottom = TOP;
-        const row = this._mode === 'record' || this._mode === 'work' || this._mode === 'done';
+        const row = ['record', 'work', 'sent', 'done'].includes(this._mode);
         if (row) {
-            const working = this._mode === 'record', done = this._mode === 'done';
+            const working = this._mode === 'record', sent = this._mode === 'sent', done = sent || this._mode === 'done';
             const lines = done ? 1 : clamp(this._caption.lines, 1, LINES);
             const height = lines * PITCH, middle = TOP + height / 2;
             let x = PAD + this._wave.goal;
@@ -318,7 +365,7 @@ export class Bubble {
                 caption.at(x + 13, TOP, 0);
                 // Room for the word that comes next, and never narrower than it was while listening.
                 x += 13 + (this._caption.lines > 1 ? TEXT : clamp(this._caption.end + 34, this._size(this._hintLabel)[0], TEXT));
-            } else {
+            } else if (!sent) {     // sent words leave one by one
                 caption.gone();
             }
             if (said) {
@@ -388,7 +435,7 @@ export class Bubble {
     /** Below the text cursor, above it if there is no room, or at the bottom of the screen without one. */
     place(caret, area, fresh) {
         // From the stop press on it stays: the paste moves the text cursor, and nobody wants to look after it.
-        if (!fresh && (this._mode === 'work' || this._mode === 'done'))
+        if (!fresh && ['work', 'sent', 'done'].includes(this._mode))
             return;
         const unit = this._unit;
         let x, y;
@@ -423,7 +470,7 @@ export class Bubble {
         if (this._show.goal === 0 && this._show.value < 0.01) {
             this._show.jump(0);
             this._mode = 'none';
-            this._box.visible = false;
+            this._box.visible = this._spark.visible = this._flying = false;
             return false;
         }
         if (this._mode === 'record') {
@@ -439,11 +486,13 @@ export class Bubble {
         this._box.set_size(width, height);
         this._inside.set_size(width, height);
         this._box.set_position(this._left.value - this._align * width, this._top.value - (this._above ? height : 0));
+        if (this._flying)
+            this._fly(seconds);
         const show = this._show.value;
         this._box.opacity = Math.round(255 * clamp(show * 1.5));
         this._box.set_scale(0.7 + 0.3 * show, 0.7 + 0.3 * show);
         this._wave.step(seconds);
-        this._caption.step(seconds, this._width.value - this._parts.caption.x.value - 6);
+        this._caption.step(seconds, this._width.value - this._parts.caption.x.value - 6, this._height.value - TOP);
         Object.values(this._parts).forEach(part => part.step(seconds, unit, this._width.value - 7));
         return true;
     }

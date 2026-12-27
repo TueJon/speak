@@ -31,7 +31,7 @@ SAID = ("See you at ten in front of the museum. I will bring the tickets and a m
         "old town hall. After lunch we can walk along the river, there is a small cafe near the second bridge.")
 
 EDITOR = r"""
-import gi, sys
+import gi, os, sys
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib
 app = Gtk.Application(application_id="at.speak.Editor")
@@ -42,6 +42,12 @@ def activate(app):
     Gtk.StyleContext.add_provider_for_display(window.get_display(), css, 800)
     text.get_buffer().set_text(sys.argv[1].replace("\\n", "\n"))
     window.set_child(text); window.present(); text.grab_focus()
+    def look():
+        path = sys.argv[2] + "/paste"
+        try: said = open(path).read(); os.unlink(path)
+        except OSError: return True
+        text.get_buffer().insert_at_cursor(said); return True
+    GLib.timeout_add(15, look)
 app.connect("activate", activate); app.run([])
 """
 
@@ -121,7 +127,7 @@ class Camera(threading.Thread):
 
 
 def editor(text):
-    process = subprocess.Popen(["/usr/bin/python3", "-c", EDITOR, text])
+    process = subprocess.Popen(["/usr/bin/python3", "-c", EDITOR, text, str(RIG)])
     until("the text field has the keyboard", lambda: parts()["focus"] == "Editor", 15)
     time.sleep(0.6)
     return process
@@ -138,6 +144,12 @@ def press(live):
     time.sleep(0.1)
     put("state", "recording")
     return voice
+
+
+def paste(text):
+    """All at once, as a real paste."""
+    (RIG / "paste.tmp").write_text(text)
+    (RIG / "paste.tmp").replace(RIG / "paste")
 
 
 def message(text, milliseconds=3000):
@@ -242,10 +254,18 @@ def live():
     put("state", "transcribing")
     nap(0.35)
     shot("live-busy")
+    put("pasting", "")
+    until("a lit cursor flies to the text field", lambda: "speak-spark" in parts(), 1)
+    nap(0.12)
+    shot("sent")
+    paste("See you at ten in front of the museum. I will bring the tickets and a map, and if it rains we start with "
+          "the old town hall.")
+    nap(0.1)
     message("✓ " + SAID[:80])
+    (RUN / "pasting").unlink()
     put("state", "idle")
-    rig("Type", "s", "See you at ten in front of the museum.")
     nap(0.25)
+    until("and melts into its cursor", lambda: "speak-spark" not in parts())
     shot("done")
     until("the bubble leaves", lambda: "speak-bubble" not in parts())
     smooth(track(False), "from the first word to the check mark")

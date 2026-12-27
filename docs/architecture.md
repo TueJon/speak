@@ -11,6 +11,8 @@ transcribe.py    cloud engines, local model server, history, usage, comparison
 listen.py        the warning while a recording hears nothing
 confirm.py       the question before a long recording is transcribed
 commands.py      voice commands: finds the phrase, runs the script; also `speak command`
+overlay.py       switches the bubble on and off, and tells whether it runs
+extension/       the bubble at the text cursor, a GNOME Shell extension ([how it works](../extension/README.md))
 pasted.py        notices whether the text on the clipboard has been pasted
 spacing.py       the space between the text at the cursor and the dictation
 live.py          streaming engines (Soniox, OpenAI Realtime) for live mode
@@ -82,6 +84,10 @@ State lives in `$XDG_RUNTIME_DIR/speak/` (tmpfs), recordings in `~/.local/state/
   socket) would risk wedging the hot paste path, so the wrapper only
   writes a one-word state file and the daemon polls it (250 ms). GNOME
   Wayland has no client window positioning and Mutter implements no
-  layer-shell, so an overlay window is out — an AppIndicator/SNI tray
-  item (via the GNOME extension) is the only robust top-bar option, and
-  it needs no logout once the extension is active.
+  layer-shell, so an app cannot place a window at the text cursor; an AppIndicator/SNI tray
+  item is the robust option that works on every desktop.
+- **The bubble is a Shell extension for the same reason**, and only an addition: it watches the files that Speak writes anyway. While it
+  runs, the file `overlay` holds its Shell's PID, and `speak`, `listen.py` and the icon stay quiet. If it crashes, is switched off or does
+  not fit a new GNOME version, that PID is gone and the icon and the notifications are back.
+- **If `/tmp` is full, wl-copy gets the text as an argument.** It keeps what it reads from stdin in a file there. An argument needs
+  no file, but other users of the PC can see it in the process list, so it is only the way out.

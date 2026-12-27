@@ -282,7 +282,7 @@ if [ -f "$PIDFILE" ]; then
     # Clear the indicator on every exit path from here (success,
     # "nothing recognized", failure, paste-fail, ^C).
     spacing_pid=
-    trap 'job_state done; rm -rf "$JOB"
+    trap 'rm -f "$RUNDIR/pasting"; job_state done; rm -rf "$JOB"
         [[ -z "$spacing_pid" ]] || kill "$spacing_pid" 2>/dev/null || true' EXIT
     # Instant feedback the moment the stop press registers — BEFORE the
     # (up to ~1s) recorder shutdown and the slow transcription below — so
@@ -460,8 +460,11 @@ if [ -f "$PIDFILE" ]; then
         paste=(xdotool key --clearmodifiers "${SPEAK_PASTE_KEY:-shift+Insert}")
     else
         wayland=true
-        if ! printf '%s' "$text" | wl-copy 8>&- 9>&- 2>>"$LOG" ||
-            ! printf '%s' "$text" | wl-copy --primary 8>&- 9>&- 2>>"$LOG"; then
+        # wl-copy keeps what it reads in a file in /tmp. If that is full, it gets the text as an argument, which needs none.
+        wl_copy() {
+            printf '%s' "$text" | wl-copy "$@" 8>&- 9>&- 2>>"$LOG" || wl-copy "$@" -- "$text" 8>&- 9>&- 2>>"$LOG"
+        }
+        if ! wl_copy || ! wl_copy --primary; then
             notify "Clipboard failed — see $LOG"
             exit 1
         fi
@@ -500,6 +503,8 @@ if [ -f "$PIDFILE" ]; then
         notify "✓ On the clipboard, paste with Ctrl+V (auto-paste needs GNOME on Wayland): ${text:0:80}"
         exit 0
     fi
+    # The bubble sends the words to the text cursor while they arrive there.
+    if overlay && [[ ! -f "$PIDFILE" ]]; then : > "$RUNDIR/pasting"; fi
     if ! "${paste[@]}" 2>>"$LOG" 8>&-; then
         notify "On clipboard — press your paste shortcut (auto-paste failed, see $LOG)"
         exit 0
@@ -514,7 +519,7 @@ if [ -f "$PIDFILE" ]; then
     fi
 else
     # ---------- START: begin recording ----------
-    rm -f "$RUNDIR/live.txt" "$RUNDIR/silent"
+    rm -f "$RUNDIR/live.txt" "$RUNDIR/silent" "$RUNDIR/pasting"
     state_set starting
     job="${EPOCHREALTIME//[!0-9]/}"
     job_files "$job"
