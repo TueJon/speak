@@ -43,6 +43,7 @@ Open **Speak**, choose an engine and check your microphone. See the [installatio
 - **No surprise bills.** Forgot to stop? From 10 minutes on, Speak shows length, price and time and [asks first](docs/usage.md#long-recordings).
 - **Notices a dead microphone.** If it is muted or delivers no sound, Speak [says so](docs/usage.md#when-the-microphone-is-muted) while you still talk.
 - **During calls.** Speak can mute other apps already using the microphone while you dictate.
+- **No waiting.** Something else comes to mind? [Dictate again](docs/usage.md#dictate-again-while-the-last-clip-is-transcribed) while the last clip is still transcribed. Texts arrive in order.
 - **After dictation.** Paste at the cursor or keep the text on the clipboard. Copy a past dictation from History and check minutes, words and estimated cost in Statistics.
 - **Voice commands.** Start with a phrase you chose, such as "new session", and Speak [runs your script](docs/commands.md) with the rest of what you said.
 - **Compare engines.** Transcribe the same recording with several engines and compare their wording.
