@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 (2026-12-27)
 
 - **Dictate again at once.** Something comes to mind right after you stopped? Press the shortcut again; the last clip is
   transcribed meanwhile. The texts arrive in the order you spoke them. If the last text has not been pasted anywhere yet,
