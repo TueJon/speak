@@ -200,7 +200,6 @@ def poll():
         _shown = panel
         stop = "Stop and paste" if paste.get_active() else "Stop and copy"
         dictate.set_label(label(stop if state == "recording" else "Start dictation", "dictate"))
-        dictate.set_sensitive(state not in ("transcribing", "waiting"))
         cancel.set_label(label("Discard recording" if state == "recording" else "Cancel transcription", "cancel"))
         cancel.set_visible(state in ("recording", "transcribing", "waiting"))
     remind(state)

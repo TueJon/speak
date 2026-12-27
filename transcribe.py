@@ -456,7 +456,7 @@ def clear_problem(provider, kinds=tuple(PROBLEMS)):
 
 # ---- Recordings --------------------------------------------------------------------------
 # bin/speak records to recordings/current.wav (on disk, so a crash or a reboot does not take it along) and
-# renames it to <clip>.wav when it is kept. A <clip>.txt next to it says why it was not transcribed.
+# renames it to current-<job>.wav at the stop press and to <clip>.wav when it is kept. A <clip>.txt next to it says why it was not transcribed.
 KEEP_MODES = ("failed", "all")
 KEEP_DAYS = (1, 7, 30, 90, 0)  # 0: until deleted by hand
 
@@ -479,7 +479,7 @@ def keep_days(config=None):
 
 def clip_path(clip):
     """The recording with this name, or None. Names come from history entries, so never leave the folder."""
-    if not isinstance(clip, str) or not clip or not all(c.isalnum() or c in "-_" for c in clip) or clip == "current":
+    if not isinstance(clip, str) or not clip or not all(c.isalnum() or c in "-_" for c in clip) or clip.startswith("current"):
         return None
     path = recordings_dir() / f"{clip}.wav"
     return path if path.is_file() else None
@@ -489,7 +489,7 @@ def recordings():
     """The kept recordings, oldest first: clip, path, time, seconds, bytes, and reason if not transcribed."""
     found = []
     for path in recordings_dir().glob("*.wav"):
-        if path.stem == "current":
+        if path.stem.startswith("current"):
             continue
         try:
             stat = path.stat()
@@ -578,7 +578,9 @@ def smart_spacing():
 
 
 def current_clip():
-    """The name bin/speak gave the running dictation, so a history entry can find its recording."""
+    """The name bin/speak gave this dictation, so a history entry can find its recording."""
+    if clip := os.environ.get("SPEAK_CLIP"):  # the next recording may have started already
+        return clip
     try:
         return (runtime_dir() / "clip").read_text(encoding="utf-8").strip()
     except OSError:
@@ -725,11 +727,13 @@ def read_history():
 def add_history(text, engine, seconds, audio=0.0, clip="", failed=""):
     """`seconds`: the wait after the stop press; `audio`: the recording's length; `clip`: the recording's name;
     `failed`: why the engines before this one did not do it."""
-    entries = read_history()[-(HISTORY_ENTRIES - 1):]
-    entries.append({"time": datetime.now().isoformat(timespec="seconds"), "text": text,
-                    "engine": engine, "seconds": round(seconds, 1), "audio_seconds": round(audio, 1),
-                    **({"clip": clip} if clip else {}), **({"failed": failed} if failed else {})})
-    write_private(history_path(), "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
+    with open(runtime_dir() / "history.lock", "w") as lock:  # two dictations can finish at the same time
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        entries = read_history()[-(HISTORY_ENTRIES - 1):]
+        entries.append({"time": datetime.now().isoformat(timespec="seconds"), "text": text,
+                        "engine": engine, "seconds": round(seconds, 1), "audio_seconds": round(audio, 1),
+                        **({"clip": clip} if clip else {}), **({"failed": failed} if failed else {})})
+        write_private(history_path(), "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
 
 
 def read_config():

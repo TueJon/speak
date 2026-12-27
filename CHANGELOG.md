@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0 (2026-12-27)
+
+- **Dictate again at once.** Something comes to mind right after you stopped? Press the shortcut again; the last clip is
+  transcribed meanwhile. The texts arrive in the order you spoke them. If the last text has not been pasted anywhere yet,
+  the new one is added to it as a new paragraph; otherwise it is a clipboard entry of its own.
+- Speak says when it could not paste a text because no text field had the focus.
+
 ## 1.4.0 (2026-12-27)
 
 - **Voice commands.** Start a dictation with a phrase you chose and Speak runs your script instead of pasting, in a new

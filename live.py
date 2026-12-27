@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live mode: stream the recording to a streaming engine while the user speaks.
 
-`speak` starts `live.py <rec.wav>` right after the recorder. It reads the WAV as ffmpeg
+`speak` starts `live.py <rec.wav> <live.out>` right after the recorder. It reads the WAV as ffmpeg
 writes it, so the recording never depends on the network. While it runs, the text so far
 is in live.txt (the top-bar icon shows its end).
 
@@ -48,6 +48,15 @@ class GrowingWav:
         self.offset = None   # start of the data chunk
         self.position = 0    # bytes of PCM read so far
 
+    def wait(self, seconds):
+        """Open the file as soon as the recorder has made it."""
+        end = time.monotonic() + seconds
+        while not self.file and time.monotonic() < end:
+            try:
+                self.file = open(self.path, "rb")  # stays open: at the stop press the file gets another name
+            except OSError:
+                time.sleep(0.01)
+
     def _find_data(self):
         head = self.file.read(4096)
         self.file.seek(0)
@@ -65,7 +74,7 @@ class GrowingWav:
         """New PCM bytes (an even count). With final=True, everything up to the end."""
         if self.file is None:
             try:
-                self.file = open(self.path, "rb")
+                self.file = open(self.path, "rb")  # stays open: at the stop press the file gets another name
             except FileNotFoundError:
                 return b""
         if self.offset is None:
@@ -321,7 +330,7 @@ def main():
 
     wav = Path(sys.argv[1])
     run = core.runtime_dir()
-    preview, out = run / "live.txt", run / "live.out"
+    preview, out = run / "live.txt", Path(sys.argv[2]) if len(sys.argv) > 2 else run / "live.out"
     out.unlink(missing_ok=True)
     stop = threading.Event()
     signal.signal(signal.SIGUSR1, lambda *_: stop.set())
@@ -334,6 +343,8 @@ def main():
         raise LiveError(f"{core.KEY_NAMES[provider]} is missing")
     model = config.get(f"live_{provider}_model", "").strip() or core.LIVE_MODELS[provider]
     lang = os.environ.get("SPEAK_LANG", "").strip() or None
+    source = GrowingWav(wav)
+    source.wait(1)  # before the connection, which can take longer than a short dictation
     engine = ENGINES[provider](key, lang, core.read_vocabulary(), model)
     try:
         engine.open(connect)
@@ -350,7 +361,6 @@ def main():
             raise core.http_problem(status, getattr(response, "body", None) or b"") from None
         raise core.CloudError(f"no live connection ({type(exc).__name__})", "network") from None
 
-    source = GrowingWav(wav)
     sent = 0
     shown = None
     limit = core.confirm_seconds(config) * core.BYTES_PER_SECOND
@@ -371,6 +381,8 @@ def main():
         raise engine.error
 
     began = time.monotonic()
+    if not source.file:  # by now the next recording may have this name
+        raise LiveError("the recording ended before it could be read")
     if pcm := source.read(final=True):
         for at in range(0, len(pcm), 64000):
             engine.send(pcm[at:at + 64000])
@@ -391,7 +403,6 @@ def main():
     if text:
         core.add_history(text, name, time.monotonic() - began, seconds, core.current_clip())
     core.clear_problem(provider)
-    preview.unlink(missing_ok=True)
     engine.close()
     # The text is out; speak waits for this process, not for a polite WebSocket close (~1.5 s).
     sys.stderr.flush()

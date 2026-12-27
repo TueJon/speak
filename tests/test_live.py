@@ -46,6 +46,17 @@ class GrowingWavTests(unittest.TestCase):
             self.assertEqual(reader.read(final=True), b"\x05\x06")
 
 
+    def test_stays_with_its_recording_when_the_next_one_takes_the_name(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "current.wav"
+            path.write_bytes(header() + b"\x01\x02")
+            reader = live.GrowingWav(path)
+            reader.wait(1)
+            path.rename(path.with_name("current-1.wav"))
+            path.write_bytes(header() + b"\x08\x09")
+            self.assertEqual(reader.read(), b"\x01\x02")
+
+
 class ResamplerTests(unittest.TestCase):
     def test_keeps_pitch_and_level_across_chunks(self):
         t = numpy.arange(16000) / 16000

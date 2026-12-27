@@ -1308,8 +1308,7 @@ class Window(Adw.ApplicationWindow):
             self.state = (state, paste)
             recording = state == "recording"
             self.record.set_label({"recording": "Stop and paste" if paste else "Stop and copy",
-                                   "transcribing": "Transcribing…", "waiting": "Waiting for your answer"}.get(state, "Start dictation"))
-            self.record.set_sensitive(state not in ("transcribing", "waiting"))
+                                   "transcribing": "Transcribing… Start another"}.get(state, "Start dictation"))
             self.discard.set_visible(state in ("recording", "transcribing", "waiting"))
             cancel = self.keys.get("cancel")
             self.status.set_label(f"Listening… {cancel} discards it." if recording and cancel else

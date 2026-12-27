@@ -2,36 +2,7 @@
 
 Ideas that are planned but not built yet, with what we found out so far. Order is not a promise.
 
-## 1. Dictate again while the last clip is still transcribing
-
-**Problem.** After the stop press the shortcut is blocked until the text is pasted. If you remember something right
-after stopping, you have to wait.
-
-**Goal.** Start the next recording at once. Every clip is transcribed on its own, and the texts land in the order they
-were spoken, even when a short second clip finishes before a long first one.
-
-**Approach.**
-- Split recording from transcription. The lock only covers starting and stopping the recorder; the stop press hands the
-  clip to a background job and returns.
-- Each clip gets a sequence number when its recording starts. A job writes its text to `queue/<n>.txt` when done.
-- One paster delivers in order: it holds a paste lock and pastes `<n>` only after `<n-1>` was delivered (or failed, or
-  was discarded). A later clip that finishes first waits for the earlier one. No race, no timing guesses.
-- Auto-paste on: each text is pasted at the cursor in turn, so two clips simply follow each other in the text field.
-- Auto-paste off (clipboard only): the clipboard gets the joined text of all clips of one burst (clips that started
-  while an earlier one was still running). Whether you already pasted the first one cannot be detected reliably:
-  Wayland gives no paste event, `wl-copy --paste-once` would count a clipboard manager's read as a paste, and GNOME's
-  clipboard history reads every new entry at once. So no detection; the joined burst is the predictable behaviour.
-- Discard: while recording it drops that recording; otherwise it drops the newest queued clip.
-- The indicator shows recording and the number of clips still transcribing.
-
-**Risks.** The state file becomes a small state machine (recording plus n jobs); hooks such as "mute other apps" must
-pair start and stop per recording; a failing earlier job must not block later ones (time-out, then skip with a
-notification). Live mode fits in: its jobs just finish faster.
-
-**Effort.** Medium: mostly `bin/speak`, plus tests for ordering (long clip, then short clip that finishes first),
-discard in each state and a failing job.
-
-## 2. Clean up the microphone signal: speakers, noise, levels
+## 1. Clean up the microphone signal: speakers, noise, levels
 
 **Problem.** Without headphones the microphone also hears music, videos or calls from the speakers. Songs with vocals
 can end up in the transcript, and noise lowers accuracy.
@@ -58,14 +29,14 @@ audio graph, so Speak must clean up after itself, also after a crash.
 
 **Effort.** Pause media: small. Echo cancellation: medium (module lifecycle, device changes, tests, measurement).
 
-## 3. Faster file path
+## 2. Faster file path
 
 Measured on 2026-12-21: about 2.2 s from stop to paste for a 15 s clip, of which about 1.4 s is local overhead. Options
 that keep full quality, worth about 1–1.3 s together: start the paste helper during the transcription, a warm HTTPS
 connection opened when the recording starts, hooks off the critical path, FLAC written by the recorder. Live mode
 already brings the wait to about 0.3 s.
 
-## 4. More desktops and packaging
+## 3. More desktops and packaging
 
 - Paste on KDE Plasma and other Wayland desktops through the RemoteDesktop portal (with a restore token, so the
   permission is asked once), with `wtype` or `ydotool` as fallbacks; shortcuts through the GlobalShortcuts portal.

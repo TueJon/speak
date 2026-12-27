@@ -294,6 +294,8 @@ def dictated():
 def main():
     if sys.argv[1:] == ["dictated"]:
         sys.exit(dictated())
+    if sys.argv[1:] == ["matches"]:  # would `dictated` start something? Starts nothing.
+        sys.exit(0 if match(sys.stdin.read(), read_commands()) else NO_MATCH)
     if sys.argv[1:] == ["focused"]:
         print(json.dumps(focused_window()))
         return
